@@ -12,7 +12,9 @@ from .diagnostic_capture import CURRENT, capture_content, interaction_capture
 
 from ..core.assessment import (
     Interaction,
+    Verdict,
     SYSTEM_PROMPT,
+    is_control_command,
     locally_relevant,
     needs_review,
     parse_verdict,
@@ -100,15 +102,181 @@ class AssessmentCapacity:
         self.recent = OrderedDict()
 
 
+@dataclass(frozen=True)
+class OutcomeCandidate:
+    interaction: Interaction
+    first: Verdict
+    payload: str
+    instructions: str
+    revision: int
+    created_at: float
+
+
 class AssessmentService:
     def __init__(
-        self, storage, favor, context, config, capacity, budget_stores, prompts=None
+        self,
+        storage,
+        favor,
+        context,
+        config,
+        capacity,
+        budget_stores,
+        prompts=None,
+        *,
+        command_aliases=(),
     ):
         self.storage, self.favor, self.context = storage, favor, context
         self.config, self.capacity = config, capacity
         self.prompts = prompts
-        self.pending = set()
+        self.pending = {}
         self.budget_stores = budget_stores
+        self.command_aliases = tuple(command_aliases)
+        self.outcome_candidates = OrderedDict()
+
+    def is_command(self, text, *, handled=False):
+        return is_control_command(text, self.command_aliases, handled=handled)
+
+    def _outcome(self, interaction):
+        key = (interaction.bot_id, interaction.group_id, interaction.user_id)
+        return next(
+            (
+                dict(t)
+                for t in self.capacity.recent.get(key, ())
+                if t["role"] == "bot"
+                and t["message_id"] == "response:" + interaction.message_id
+            ),
+            None,
+        )
+
+    async def _expire_outcomes(self):
+        now = time.monotonic()
+        for event_id, candidate in list(self.outcome_candidates.items()):
+            if now - candidate.created_at <= 300:
+                continue
+            self.outcome_candidates.pop(event_id, None)
+            await self.storage.finish_assessment(event_id, "abstained")
+            self.favor.record_diagnostic(
+                candidate.interaction.group_id,
+                candidate.interaction.user_id,
+                "assessment",
+                event_id=event_id,
+                status="abstained",
+                reason="outcome_missing",
+            )
+
+    async def close_outcomes(self):
+        pending, self.outcome_candidates = self.outcome_candidates, OrderedDict()
+        for event_id, candidate in pending.items():
+            await self.storage.finish_assessment(event_id, "cancelled")
+            self.favor.record_diagnostic(
+                candidate.interaction.group_id,
+                candidate.interaction.user_id,
+                "assessment",
+                event_id=event_id,
+                status="cancelled",
+                reason="shutdown",
+            )
+
+    async def review_outcome(self, interaction):
+        """仅由绑定本轮身份的回复钩子调度；候选一次消费，不持有等待任务。"""
+        await self._expire_outcomes()
+        candidate = self.outcome_candidates.get(interaction.event_id)
+        if candidate is None or candidate.interaction != interaction:
+            return "missing"
+        key = (self.favor.group_key(interaction.group_id), interaction.user_id)
+        if self.pending.get(key) == interaction.event_id:
+            return "pending_outcome"
+        self.outcome_candidates.pop(interaction.event_id, None)
+        if key in self.pending or self.capacity.active >= self.capacity.limit:
+            await self.storage.finish_assessment(interaction.event_id, "busy")
+            self.favor.record_diagnostic(
+                interaction.group_id,
+                interaction.user_id,
+                "assessment",
+                event_id=interaction.event_id,
+                status="busy",
+                reason="capacity",
+            )
+            return "busy"
+        self.pending[key] = interaction.event_id
+        self.capacity.active += 1
+        try:
+            return await self._review_outcome(candidate)
+        finally:
+            self.pending.pop(key, None)
+            self.capacity.active -= 1
+
+    async def _review_outcome(self, candidate):
+        interaction, cfg = candidate.interaction, self.config
+        token = CURRENT.set(interaction_capture(self.favor, interaction))
+        status, reason = "abstained", "insufficient_evidence"
+        try:
+            state = await self.favor.temporary_state(
+                interaction.group_id, interaction.user_id
+            )
+            if state["active"] or state["revision"] != candidate.revision:
+                status, reason = "temporary", "temporary"
+                return status
+            outcome = self._outcome(interaction)
+            if not outcome:
+                reason = "outcome_missing"
+                return status
+            data = json.loads(candidate.payload)
+            data["outcome"] = outcome
+            data["candidate_event_type"] = candidate.first.event_type
+            payload = json.dumps(data, ensure_ascii=False)
+            reviewed = await self._call(
+                cfg.large_provider_id,
+                cfg.large_timeout_sec,
+                interaction,
+                "large",
+                candidate.instructions + TRUST_CONTRACT + "\n输入：" + payload,
+            )
+            if reviewed is None:
+                reason = "review_unavailable"
+                return status
+            try:
+                proof = verify_trust_evidence(
+                    interaction, candidate.first, reviewed, payload
+                )
+            except (ValueError, KeyError, TypeError):
+                return status
+            change = await self.favor.apply_relation_event(
+                interaction.group_id,
+                interaction.user_id,
+                reviewed.event_type,
+                event_id=proof.event_id,
+                reason=reviewed.event_type,
+                message=reviewed.evidence,
+                cooldown_sec=0,
+                expected_revision=candidate.revision,
+                trust_evidence=proof,
+            )
+            status = (
+                "accepted"
+                if not change["skipped"] and any(change["delta"].values())
+                else "unchanged"
+            )
+            reason = "outcome_verified"
+            return status
+        except asyncio.CancelledError:
+            status, reason = "cancelled", "shutdown"
+            raise
+        except Exception:
+            status, reason = "failed", "error"
+            return status
+        finally:
+            await self.storage.finish_assessment(interaction.event_id, status)
+            self.favor.record_diagnostic(
+                interaction.group_id,
+                interaction.user_id,
+                "assessment",
+                event_id=interaction.event_id,
+                status=status,
+                reason=reason,
+                event_type=candidate.first.event_type,
+            )
+            CURRENT.reset(token)
 
     async def today_usage(self, *, now=None):
         """按 UTC 汇总同 Bot 两个持久空间；配额来自本 bundle 的运行配置。"""
@@ -404,12 +572,23 @@ class AssessmentService:
             return None
 
     async def assess(
-        self, interaction: Interaction, *, directed: bool, admission_state=None
+        self,
+        interaction: Interaction,
+        *,
+        directed: bool,
+        admission_state=None,
+        command_handled=False,
     ):
         if not self.favor.diagnostics_enabled:
-            return await self._assess(
-                interaction, directed=directed, admission_state=admission_state
+            status = await self._assess(
+                interaction,
+                directed=directed,
+                admission_state=admission_state,
+                command_handled=command_handled,
             )
+            if status == "pending_outcome" and self._outcome(interaction):
+                status = await self.review_outcome(interaction)
+            return status
         started, status, trace = time.perf_counter(), "failed", {}
         capture = interaction_capture(self.favor, interaction)
         inherited = CURRENT.get() is capture and capture is not None
@@ -424,7 +603,11 @@ class AssessmentService:
                 directed=directed,
                 admission_state=admission_state,
                 trace=trace,
+                command_handled=command_handled,
             )
+            if status == "pending_outcome" and self._outcome(interaction):
+                status = await self.review_outcome(interaction)
+                trace["reason"] = "outcome_verified" if status == "accepted" else status
             return status
         except asyncio.CancelledError:
             status = "cancelled"
@@ -448,12 +631,19 @@ class AssessmentService:
         directed: bool,
         admission_state=None,
         trace=None,
+        command_handled=False,
     ):
         cfg = self.config
         if interaction.bot_id != self.storage.bot_id:
             raise ValueError("评估 Bot 与数据库身份不符")
         if not cfg.enabled:
             return "disabled"
+        await self._expire_outcomes()
+        if self.is_command(interaction.text, handled=command_handled):
+            if trace is not None:
+                trace["reason"] = "excluded_command"
+            await self.storage.record_assessment_skip(interaction, "filtered")
+            return "filtered"
         if not locally_relevant(interaction.text, directed):
             if trace is not None:
                 trace["reason"] = "not_directed" if not directed else "filtered"
@@ -475,7 +665,7 @@ class AssessmentService:
         if key in self.pending or self.capacity.active >= self.capacity.limit:
             await self.storage.record_assessment_skip(interaction, "busy")
             return "busy"
-        self.pending.add(key)
+        self.pending[key] = interaction.event_id
         self.capacity.active += 1
         claimed = False
         try:
@@ -517,6 +707,57 @@ class AssessmentService:
                         interaction.event_id, "temporary"
                     )
                     return "temporary"
+                if verdict.should_update and (
+                    verdict.requires_outcome
+                    or verdict.event_type == "verified_cooperation"
+                ):
+                    status = "abstained"
+                    reference_valid = any(
+                        turn["role"] == "bot"
+                        and turn["message_id"] == verdict.reference_message_id
+                        and verdict.reference_excerpt in turn["text"]
+                        for turn in json.loads(payload)["recent_turns"]
+                    )
+                    if (
+                        verdict.confidence >= 0.9
+                        and reference_valid
+                        and cfg.assessment_mode == "tiered"
+                        and cfg.large_provider_id
+                        and cfg.context_turns
+                        and cfg.context_days
+                        and len(self.outcome_candidates) < 128
+                    ):
+                        candidate = OutcomeCandidate(
+                            interaction,
+                            verdict,
+                            payload,
+                            instructions,
+                            temporary["revision"],
+                            time.monotonic(),
+                        )
+                        if self._outcome(interaction):
+                            return await self._review_outcome(candidate)
+                        self.outcome_candidates[interaction.event_id] = candidate
+                        status = "pending_outcome"
+                    if trace is not None:
+                        trace.update(
+                            event_type=verdict.event_type,
+                            reason=(
+                                "trust_candidate"
+                                if status == "pending_outcome"
+                                else (
+                                    "insufficient_evidence"
+                                    if not reference_valid
+                                    else (
+                                        "capacity"
+                                        if len(self.outcome_candidates) >= 128
+                                        else "review_unavailable"
+                                    )
+                                )
+                            ),
+                        )
+                    await self.storage.finish_assessment(interaction.event_id, status)
+                    return status
                 if review:
                     verdict = (
                         await self._call(
@@ -542,6 +783,8 @@ class AssessmentService:
                         )
                     except (ValueError, KeyError, TypeError):
                         verdict = None
+                        if trace is not None:
+                            trace["reason"] = "insufficient_evidence"
                 if trace is not None and verdict is not None:
                     trace.update(
                         event_type=verdict.event_type, confidence=verdict.confidence
@@ -586,7 +829,7 @@ class AssessmentService:
                 await self.storage.finish_assessment(interaction.event_id, "failed")
             return "failed"
         finally:
-            self.pending.discard(key)
+            self.pending.pop(key, None)
             self.capacity.active -= 1
 
     async def stats(self):

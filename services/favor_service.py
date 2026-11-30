@@ -121,7 +121,7 @@ class FavorService:
             from ..core.relation_lexicon import LEXICON_VERSION
 
             self._diagnostic_config = dict(
-                policy_version="0.7.0",
+                policy_version="0.8.2",
                 lexicon_version=LEXICON_VERSION,
                 config_hash=hashlib.sha256(
                     json.dumps(
@@ -665,6 +665,12 @@ class FavorService:
             message = (
                 f"当前：{message[:75]}；核验：{trust_evidence.reference_excerpt[:110]}"
             )
+            if trust_evidence.outcome_id:
+                message = (
+                    f"行为：{trust_evidence.behavior_excerpt[:55]}；"
+                    f"前因：{trust_evidence.reference_excerpt[:55]}；"
+                    f"结果：{trust_evidence.outcome_excerpt[:70]}"
+                )
         if (
             isinstance(cooldown_sec, bool)
             or not isinstance(cooldown_sec, (int, float))
@@ -728,6 +734,7 @@ class FavorService:
             day_end=self._day_end(),
             origin_group_id=str(group_id),
             trust_evidence=trust_evidence,
+            cooperation_daily_cap=0.6 * self._relation_policy.positive_multiplier,
         )
 
         self._diagnose_change(

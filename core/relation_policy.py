@@ -47,6 +47,7 @@ class EventType(str, Enum):
     APOLOGY = "apology"
     UNCERTAIN = "uncertain"
     VERIFIED_CORRECTION = "verified_correction"
+    VERIFIED_COOPERATION = "verified_cooperation"
     PROMISE_KEPT = "promise_kept"
     REPAIR_ACTION = "repair_action"
     BOUNDARY_RESPECTED = "boundary_respected"
@@ -60,6 +61,7 @@ EVENT_TYPES = tuple(event.value for event in EventType)
 TRUST_EVENTS = frozenset(
     {
         "verified_correction",
+        "verified_cooperation",
         "promise_kept",
         "repair_action",
         "boundary_respected",
@@ -83,6 +85,7 @@ DEFAULT_RULES: dict[str, dict[str, float]] = {
     EventType.APOLOGY: {"familiarity": 0.1, "affinity": 0.7, "trust": 0.0},
     EventType.UNCERTAIN: {},
     EventType.VERIFIED_CORRECTION: {"trust": 0.5},
+    EventType.VERIFIED_COOPERATION: {"trust": 0.3},
     EventType.PROMISE_KEPT: {"trust": 0.5},
     EventType.REPAIR_ACTION: {"trust": 0.5},
     # 此值仅在存储事务确认三件未消费证据及冷却后发放。

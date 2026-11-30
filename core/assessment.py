@@ -11,6 +11,32 @@ from dataclasses import dataclass
 from .relation_policy import EVENT_TYPES, TRUST_EVENTS
 from .scope import account_id
 
+OUTCOME_EVENTS = frozenset(
+    {"verified_cooperation", "verified_correction", "promise_kept", "repair_action"}
+)
+BOND_COMMANDS = frozenset(
+    {
+        "我的关系",
+        "我的印象",
+        "好感排行",
+        "好感设置",
+        "好感重置",
+        "关系设置",
+        "印象设置",
+        "印象刷新",
+    }
+)
+
+
+def is_control_command(text, aliases=(), *, handled=False):
+    """命令以完整首词匹配，文字唤醒别名以整句匹配，不用关键词猜测意图。"""
+    stripped = text.strip()
+    return bool(
+        handled
+        or (stripped and stripped.split(maxsplit=1)[0] in BOND_COMMANDS)
+        or stripped in aliases
+    )
+
 
 @dataclass(frozen=True)
 class Interaction:
@@ -64,6 +90,8 @@ class Verdict:
     reference_excerpt: str = ""
     behavior_message_id: str = ""
     behavior_excerpt: str = ""
+    requires_outcome: bool = False
+    outcome_excerpt: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,6 +114,8 @@ class TrustEvidence:
     current_key: str = ""
     observed_at: float = 0.0
     source_events: tuple[str, ...] = ()
+    outcome_id: str = ""
+    outcome_excerpt: str = ""
 
 
 def verify_trust_evidence(interaction, first, reviewed, payload) -> TrustEvidence:
@@ -101,6 +131,7 @@ def verify_trust_evidence(interaction, first, reviewed, payload) -> TrustEvidenc
         or first.event_type != reviewed.event_type
         or not first.should_update
         or not reviewed.should_update
+        or reviewed.requires_outcome
         or min(first.confidence, reviewed.confidence) < 0.9
         or first.reference_message_id != reviewed.reference_message_id
     ):
@@ -147,6 +178,19 @@ def verify_trust_evidence(interaction, first, reviewed, payload) -> TrustEvidenc
         )
     ):
         raise ValueError("行为来源不存在或不能核验")
+    outcome = data.get("outcome")
+    needs_outcome = first.requires_outcome or first.event_type == "verified_cooperation"
+    if needs_outcome and (
+        reviewed.requires_outcome
+        or not isinstance(outcome, dict)
+        or outcome.get("role") != "bot"
+        or outcome.get("message_id") != "response:" + interaction.message_id
+        or not reviewed.outcome_excerpt
+        or reviewed.outcome_excerpt not in outcome.get("text", "")
+        or behavior_id != interaction.message_id
+        or behavior["role"] != "user"
+    ):
+        raise ValueError("信任候选缺少本轮行为与回复结果的闭合证据")
     reference_at = float(anchor.get("ts", 0))
     observed_at = float(behavior.get("ts", time.time()))
     if first.event_type == "boundary_respected" and (
@@ -200,6 +244,8 @@ def verify_trust_evidence(interaction, first, reviewed, payload) -> TrustEvidenc
                 }
             )
         ),
+        outcome["message_id"] if needs_outcome else "",
+        reviewed.outcome_excerpt if needs_outcome else "",
     )
 
 
@@ -217,6 +263,8 @@ def parse_verdict(raw: str, interaction: Interaction) -> Verdict:
             "reference_excerpt",
             "behavior_message_id",
             "behavior_excerpt",
+            "requires_outcome",
+            "outcome_excerpt",
         }
     ):
         raise ValueError("评估结构不符")
@@ -266,6 +314,25 @@ def parse_verdict(raw: str, interaction: Interaction) -> Verdict:
         raise ValueError("行为引用格式无效")
     if kind == "boundary_respected" and should_update and not behavior_id:
         raise ValueError("尊重边界需要独立行为来源")
+    requires_outcome = data.get("requires_outcome", False)
+    outcome_excerpt = data.get("outcome_excerpt", "")
+    if (
+        type(requires_outcome) is not bool
+        or (requires_outcome and kind not in OUTCOME_EVENTS)
+        or not isinstance(outcome_excerpt, str)
+        or len(outcome_excerpt) > 2000
+    ):
+        raise ValueError("结果核验格式无效")
+    if (
+        should_update
+        and (requires_outcome or kind == "verified_cooperation")
+        and (
+            behavior_id != interaction.message_id
+            or behavior_excerpt not in interaction.text
+            or not behavior_excerpt
+        )
+    ):
+        raise ValueError("结果核验候选必须指向本轮本人实际行为")
     return Verdict(
         kind,
         confidence,
@@ -275,6 +342,8 @@ def parse_verdict(raw: str, interaction: Interaction) -> Verdict:
         excerpt,
         behavior_id,
         behavior_excerpt,
+        requires_outcome,
+        outcome_excerpt,
     )
 
 
@@ -332,4 +401,14 @@ severe_manipulation：确凿的严重欺骗/强迫，不能用普通角色玩笑
 同一事项的连续消息只计一次，选择该事实最早足够证明它的 Bot 回复作为引用，不能换引用重复计分。
 必须审查引文是否真正证明相应事实；Bot 曾复述用户自称不构成独立确认。
 两次模型同意不证明事实成立。没有上述可观察证据、无法归属当前成员或有歧义时应弃权。
+verified_cooperation：针对 Bot 先前的具体问题或共同任务，本人提供了实际有用、可检查的信息或材料，
+且本轮结果表明这些贡献确实推进了任务。单纯问答、闲聊、点赞、听话、礼貌、示好、报到不算。
+初评发现本轮有具体行为、但尚缺本轮结果时，可对 verified_cooperation、verified_correction、promise_kept、repair_action
+设置 requires_outcome=true；仍须提供真实历史 Bot 引用与当前本人 behavior_message_id/behavior_excerpt。
+这是待核验候选，不能把“我完成了”等自称当作行为证据。verified_cooperation 必须在回复后核验。
+当输入包含 outcome 时，核对原候选与本轮实际结果，成功才返回 requires_outcome=false 和 outcome_excerpt（outcome.text 连续原文）。
+必须能从可见材料直接复核贡献和结果的联系，例如缺失条件实际补齐并用于答案、可重算的纠错。
+Bot 说“你是对的”“已完成”、复述用户说法或未经展示的外部工具成功都不是证明；缺工具原始结果时不得猜测。
+不允许从普通互动升级候选类别，不允许以未提供的外部事实补全核验。结果缺失、失败、无关或只有赞同则 should_update=false。
+日常合作只有有限基础信任收益，不能代替失信修复，也不能重复领取既有行为奖励。
 """

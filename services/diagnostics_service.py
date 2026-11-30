@@ -17,6 +17,8 @@ import time
 from collections import Counter, deque
 from pathlib import Path
 
+from ..core.relation_policy import EVENT_TYPES
+
 
 class DiagnosticRecorder:
     VERSION = 2
@@ -31,14 +33,12 @@ class DiagnosticRecorder:
     KINDS = frozenset("assessment call relation render entry content".split())
     ENUMS = {
         "status": frozenset(
-            "queued started ok success accepted skipped failed rejected disabled cancelled applied unchanged invalid timeout abstained temporary busy filtered duplicate_or_cooldown committed duplicate cooldown injected budget stale bound rule_zero quota".split()
+            "queued started ok success accepted skipped failed rejected disabled cancelled applied unchanged invalid timeout abstained temporary busy filtered duplicate_or_cooldown committed duplicate cooldown injected budget stale bound rule_zero quota pending_outcome".split()
         ),
         "reason": frozenset(
-            "none unknown disabled cooldown duplicate duplicate_or_cooldown budget capacity timeout invalid error unavailable filtered no_change no_target not_directed insufficient_evidence policy storage queue_full shutdown temporary busy abstained accepted unchanged success failed enabled rendered injected empty legacy missing not_group not_allowed entry automatic manual undo reset temporary_end passive".split()
+            "none unknown disabled cooldown duplicate duplicate_or_cooldown budget capacity timeout invalid error unavailable filtered no_change no_target not_directed insufficient_evidence policy storage queue_full shutdown temporary busy abstained accepted unchanged success failed enabled rendered injected empty legacy missing not_group not_allowed entry automatic manual undo reset temporary_end passive excluded_command trust_candidate outcome_missing review_unavailable outcome_verified pending_outcome".split()
         ),
-        "event_type": frozenset(
-            "normal_question thanks friendly joke criticism insult manipulation apology uncertain".split()
-        ),
+        "event_type": frozenset(EVENT_TYPES),
         "tier": frozenset(("small", "large")),
         "maintenance_strategy": frozenset(("independent", "legacy")),
     }
@@ -157,6 +157,9 @@ class DiagnosticRecorder:
                     "cooldown",
                     "passive",
                     "ceiling",
+                    "cooperation_ceiling",
+                    "cooperation_quota",
+                    "trust_repair_required",
                 }
                 valid = (
                     type(value) is dict

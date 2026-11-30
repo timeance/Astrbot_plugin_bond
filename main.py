@@ -84,7 +84,7 @@ def _group_entry_id(event) -> str | None:
     "astrbot_plugin_bond",
     "yiwuerxin, Timeance",
     "Bond 关系好感系统：三维关系与成员印象",
-    "0.8.1",
+    "0.8.2",
     "https://github.com/timeance/Astrbot_plugin_bond",
 )
 class BondPlugin(Star):
@@ -307,6 +307,7 @@ class BondPlugin(Star):
             self._assessment_capacity,
             budget_stores=budget_stores,
             prompts=self._prompts,
+            command_aliases=self._text_wake_ranking if self._text_wake_enabled else (),
         )
         from .core.relation_titles import TitleConfig
         from .services.title_service import TitleService
@@ -363,6 +364,7 @@ class BondPlugin(Star):
     async def terminate(self) -> None:
         # X10：先取消并等待在飞任务（评审/印象刷新/延迟清理），再关存储
         await self._registry.cancel_and_wait_all(timeout=5.0, shutdown=True)
+        await self._runtime.close_assessments()
         await self._diagnostics.close()
         await self._storage.close()
         logger.info("[八千代] 好感度插件已卸载")
@@ -380,7 +382,7 @@ class BondPlugin(Star):
     # 由 _bond_cmd_done 防重。
     @filter.event_message_type(filter.EventMessageType.ALL, priority=1000)
     async def _on_group_msg(self, event: AstrMessageEvent):
-        # 文字唤醒：群里直接发文字（不用 /）触发查询指令；与 / 指令一致，之后照常跑评估引擎
+        # 文字唤醒与注册命令只查询资料，继续成员观察但不作为关系评分候选。
         try:
             self._runtime.observe_bot(event)
             sender = str(event.get_sender_id() or "")

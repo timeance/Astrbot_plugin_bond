@@ -929,6 +929,7 @@ class SQLiteBackend(StorageBackend):
             ).fetchone():
                 raise ValueError("信任来源已撤销或失效")
         positive = evidence.event_type in {
+            "verified_cooperation",
             "boundary_respected",
             "verified_correction",
             "promise_kept",
@@ -938,7 +939,7 @@ class SQLiteBackend(StorageBackend):
             positive
             and conn.execute(
                 "SELECT 1 FROM trust_evidence WHERE group_id=? AND user_id=? "
-                "AND event_type IN ('boundary_respected','verified_correction','promise_kept','repair_action') "
+                "AND event_type IN ('boundary_respected','verified_correction','promise_kept','repair_action','verified_cooperation') "
                 "AND (behavior_key IN (?,?) OR current_key IN (?,?) OR fingerprint=?)",
                 (
                     group_id,
@@ -1043,7 +1044,7 @@ class SQLiteBackend(StorageBackend):
                     "e.behavior_excerpt,e.observed_at,e.consumed_by,e.invalidated,l.reversed,e.event_type,l.message "
                     "FROM trust_evidence e JOIN favor_log l ON l.id=e.source_log_id "
                     "WHERE e.group_id=? AND e.user_id=? AND e.origin_group_id=? "
-                    "AND e.event_type IN ('boundary_respected','verified_correction','promise_kept','repair_action') AND e.observed_at>=? "
+                    "AND e.event_type IN ('boundary_respected','verified_correction','promise_kept','repair_action','verified_cooperation') AND e.observed_at>=? "
                     "ORDER BY e.observed_at DESC,e.event_id LIMIT 20",
                     (group_id, user_id, origin_group_id, time.time() - 14 * 86400),
                 )
@@ -1110,8 +1111,22 @@ class SQLiteBackend(StorageBackend):
         day_end=None,
         origin_group_id="",
         trust_evidence=None,
+        cooperation_daily_cap=0.6,
     ):
         """在同一事务计算阶段倍率、独立额度、精度余量、分值和流水。"""
+        if (
+            trust_evidence is not None
+            and trust_evidence.event_type == "verified_cooperation"
+        ):
+            if (
+                type(cooperation_daily_cap) not in (int, float)
+                or not math.isfinite(cooperation_daily_cap)
+                or cooperation_daily_cap < 0
+                or day_start is None
+                or day_end is None
+                or day_start >= day_end
+            ):
+                raise ValueError("日常合作需要有效的子额度与当天时间范围")
         now = time.time()
         with self._lock:
             conn = self._c()
@@ -1222,6 +1237,47 @@ class SQLiteBackend(StorageBackend):
                     deltas = dict.fromkeys(before, 0.0)
                     original_deltas = dict(deltas)
                 adjusted = dict(deltas)
+                cooperation_limit, cooperation_reason = None, None
+                if (
+                    trust_evidence is not None
+                    and trust_evidence.event_type == "verified_cooperation"
+                ):
+                    # 子额度与总额度在同一事务结算；撤销不返还当天已经领取的额度。
+                    daily = conn.execute(
+                        "SELECT COALESCE(SUM(MAX(0,json_extract(l.relation_delta,'$.trust'))),0) "
+                        "FROM trust_evidence e JOIN favor_log l ON l.id=e.source_log_id "
+                        "WHERE e.group_id=? AND e.user_id=? AND e.event_type='verified_cooperation' "
+                        "AND l.ts>=? AND l.ts<?",
+                        (group_id, user_id, day_start, day_end),
+                    ).fetchone()[0]
+                    # 实际扣分须经实质修复或管理员重新设值解除；普通配合不能冲抵。
+                    unresolved = conn.execute(
+                        "SELECT 1 FROM favor_log n WHERE n.group_id=? AND n.user_id=? "
+                        "AND n.reversed=0 AND n.source NOT IN ('admin','undo','admin_profile') "
+                        "AND json_extract(n.relation_delta,'$.trust')<0 "
+                        "AND n.id>COALESCE((SELECT MAX(r.id) FROM favor_log r "
+                        "LEFT JOIN trust_evidence e ON e.source_log_id=r.id "
+                        "WHERE r.group_id=n.group_id AND r.user_id=n.user_id AND r.reversed=0 "
+                        "AND ((e.event_type='repair_action' AND e.invalidated=0 "
+                        "AND json_extract(r.relation_delta,'$.trust')>0) "
+                        "OR (r.source='admin' AND json_type(r.relation_delta,'$.trust') IS NOT NULL))),0) LIMIT 1",
+                        (group_id, user_id),
+                    ).fetchone()
+                    cooperation_limit = max(
+                        0.0, min(20.0 - before["trust"], cooperation_daily_cap - daily)
+                    )
+                    if unresolved or before["trust"] < 0:
+                        cooperation_limit, cooperation_reason = (
+                            0.0,
+                            "trust_repair_required",
+                        )
+                    elif before["trust"] >= 20:
+                        cooperation_reason = "cooperation_ceiling"
+                    elif daily >= cooperation_daily_cap:
+                        cooperation_reason = "cooperation_quota"
+                    adjusted["trust"] = max(
+                        0.0, min(adjusted["trust"], cooperation_limit)
+                    )
                 after, real, qualified, allowed, reasons = {}, {}, set(), {}, {}
                 for key in before:
                     lower = 0 if key == "familiarity" else -100
@@ -1247,6 +1303,8 @@ class SQLiteBackend(StorageBackend):
                             if transform is not None and key != "familiarity"
                             else adjusted[key]
                         )
+                        if key == "trust" and cooperation_limit is not None:
+                            scoring = min(scoring, cooperation_limit)
                         amount, _ = clamp_daily(scoring, used[key], *caps[key])
                         if key != "familiarity":
                             # 最后才舍入；额度尾差只能向零收敛，不可四舍五入超领。
@@ -1255,6 +1313,13 @@ class SQLiteBackend(StorageBackend):
                             )
                         if key in qualified and amount == 0:
                             reasons[key] = "precision"
+                        if (
+                            key == "trust"
+                            and cooperation_limit is not None
+                            and amount == 0
+                        ):
+                            qualified.discard(key)
+                            reasons[key] = cooperation_reason or reasons[key]
                         value = max(lower, min(100, before[key] + amount))
                         if key in qualified and amount != 0 and value == before[key]:
                             reasons[key] = "bound"
