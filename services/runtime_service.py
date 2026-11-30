@@ -122,6 +122,12 @@ class RuntimeService:
         """只返回已装配空间；预览不初始化数据库、迁移或称谓观察基线。"""
         return self._bundles.get((account_id(bot_id), scope_mode(mode)))
 
+    async def close_assessments(self):
+        """卸载时终结未获得回复的内存候选；须在后台任务停止后、数据库关闭前调用。"""
+        for bundle in self._bundles.values():
+            if bundle.assessment is not None:
+                await bundle.assessment.close_outcomes()
+
     def observe_bot(self, event):
         """仅信任宿主事件的真实账号，私聊也可登记；不为发现账号创建数据库。"""
         self._observed_bot_ids.add(account_id(str(event.get_self_id() or "")))

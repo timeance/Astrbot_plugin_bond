@@ -15,7 +15,7 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.provider import ProviderRequest
 
-from ..core.assessment import Interaction, locally_relevant
+from ..core.assessment import Interaction, is_control_command, locally_relevant
 from ..core.taskregistry import TaskRegistry
 from ..services.diagnostic_capture import CURRENT, event_capture, request_content
 from ..services.favor_service import FavorService
@@ -263,6 +263,12 @@ async def submit_group_candidate(runtime, event):
         bot, group, member, platform, message_id, text, **_reply_metadata(event)
     )
     deps = await runtime.select(bot)
+    if is_control_command(
+        text,
+        getattr(deps.assessment, "command_aliases", ()),
+        handled=getattr(event, "_bond_cmd_done", False),
+    ):
+        return "filtered"
     if (
         not deps.assessment
         or not deps.assessment.config.enabled
@@ -276,6 +282,8 @@ async def submit_group_candidate(runtime, event):
     state = await deps.favor.temporary_state(group, member)
     if state["active"]:
         return "temporary"
+    event._bond_assessment_binding = (deps, interaction)
+    deps.assessment.remember_admitted_interaction(interaction)
     return await deps.registry.spawn(
         deps.assessment.assess(interaction, directed=True, admission_state=state),
         name=f"external-assessment:{group}/{member}",
@@ -296,8 +304,15 @@ async def on_llm_response(deps: Deps, event: AstrMessageEvent, response) -> None
     if not isinstance(interaction, Interaction):
         return
     text = getattr(response, "completion_text", None)
+    if getattr(response, "tools_call_name", None):
+        return
     if deps.assessment is not None and isinstance(text, str) and text:
         deps.assessment.remember_bot_reply(interaction, text)
+        if interaction.event_id in getattr(deps.assessment, "outcome_candidates", {}):
+            deps.registry.spawn(
+                deps.assessment.review_outcome(interaction),
+                name=f"trust-outcome:{interaction.group_id}/{interaction.user_id}",
+            )
 
 
 # X10：后台评审任务经 Deps.registry（TaskRegistry）发起——裸 create_task
@@ -334,9 +349,14 @@ async def on_group_message(
     has_at_bot, is_reply_bot = _chain_flags(event)
     reply_metadata = _reply_metadata(event)
     original_event = event
-    title_interaction = not getattr(
-        event, "_bond_cmd_done", False
-    ) and not text.lstrip().startswith(("/", "!", "！"))
+    command_handled = is_control_command(
+        text,
+        getattr(deps.assessment, "command_aliases", ()),
+        handled=getattr(event, "_bond_cmd_done", False),
+    )
+    title_interaction = not command_handled and not text.lstrip().startswith(
+        ("/", "!", "！")
+    )
     passive_batch = None
     passive_activity = getattr(deps, "passive_activity", None)
     if (
@@ -380,6 +400,7 @@ async def on_group_message(
         and deps.assessment.config.enabled
         and (has_at_bot or is_reply_bot)
         and not admission_state["active"]
+        and not command_handled
     ):
         if locally_relevant(text, True):
             try:
@@ -422,6 +443,7 @@ async def on_group_message(
                     interaction,
                     directed=has_at_bot or is_reply_bot,
                     admission_state=admission_state,
+                    **({"command_handled": True} if command_handled else {}),
                 )
                 if status == "accepted" and deps.impressions is not None:
                     await deps.impressions.maybe_refresh(

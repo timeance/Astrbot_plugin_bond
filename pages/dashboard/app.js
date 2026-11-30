@@ -27,6 +27,7 @@ createApp({
       cancelled: "已取消", invalid: "结果无效", accepted: "已更新关系", unchanged: "关系未变化",
       abstained: "未作判断", disabled: "未启用", filtered: "已跳过", temporary: "临时关系中",
       busy: "忙碌，已跳过", duplicate_or_cooldown: "重复或间隔过短", pending: "处理中",
+      pending_outcome: "等待本轮结果核验",
       reserved: "等待结果", budget: "次数已用完", builtin: "内置默认", global: "全局设置", group: "本群设置",
     };
     const displayStatus = status => Object.prototype.hasOwnProperty.call(statusLabels, status) ? statusLabels[status] : status;
@@ -35,6 +36,7 @@ createApp({
       joke: "友善玩笑", criticism: "提出批评", insult: "辱骂冒犯",
       manipulation: "操纵诱导", apology: "表达歉意", uncertain: "无法确定",
       verified_correction: "可核验纠错", promise_kept: "履行约定", repair_action: "实质修正",
+      verified_cooperation: "经核验的日常合作",
       boundary_violation: "明确越界", repeated_pressure: "重复施压",
       deliberate_deception: "蓄意误导", severe_manipulation: "严重操纵",
     };

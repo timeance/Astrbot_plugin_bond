@@ -21,7 +21,7 @@
         "default": false,
         "description": "自动评估",
         "invisible": false,
-        "hint": "根据互动更新熟悉度、亲近度和信任度。"
+        "hint": "仅评估明确 @ 或可信引用回复当前 Bot 的群聊互动；自然接话不自动纳入评分，查询和管理命令不评分。"
       },
       "small_provider_id": {
         "type": "string",
@@ -36,7 +36,7 @@
         "default": "",
         "description": "复核模型（可选）",
         "invisible": false,
-        "hint": "复核难判互动。留空或复核失败时，需要复核的互动不评分。",
+        "hint": "复核难判互动及信任证据。日常合作须核对本轮实际回复结果；留空或复核失败时不增加信任。",
         "_special": "select_provider"
       },
       "assessment_mode": {
@@ -463,7 +463,7 @@
         "type": "bool",
         "default": true,
         "description": "旧评分指向开关（已停用）",
-        "hint": "不改变当前评估入口；当前入口须通过可信元数据确认受话人。"
+        "hint": "不改变当前评估入口；当前仅接纳明确 @ 或可信引用回复当前 Bot，不能用此旧开关扩大到自然接话。"
       },
       "narrative_reason": {
         "type": "bool",
