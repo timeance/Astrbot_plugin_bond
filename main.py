@@ -30,6 +30,10 @@ from .api.listeners import (
     on_group_message,
     on_llm_request,
     on_llm_response,
+    on_agent_begin,
+    on_agent_done,
+    on_decorating_result,
+    after_message_sent,
 )
 from .services.config_upgrade import upgrade_config
 from .core.passive_familiarity import PassiveFamiliarityConfig
@@ -84,7 +88,7 @@ def _group_entry_id(event) -> str | None:
     "astrbot_plugin_bond",
     "yiwuerxin, Timeance",
     "Bond 关系好感系统：三维关系与成员印象",
-    "0.8.2",
+    "0.8.3",
     "https://github.com/timeance/Astrbot_plugin_bond",
 )
 class BondPlugin(Star):
@@ -451,6 +455,26 @@ class BondPlugin(Star):
             await on_llm_response(binding[0], event, response)
         except Exception:
             logger.warning("[Bond] 回复上下文不可用，本次跳过，不影响聊天")
+
+    if hasattr(filter, "on_agent_begin"):
+
+        @filter.on_agent_begin()
+        async def _on_agent_begin(self, event: AstrMessageEvent, run_context):
+            await on_agent_begin(event, run_context)
+
+    if hasattr(filter, "on_agent_done"):
+
+        @filter.on_agent_done()
+        async def _on_agent_done(self, event: AstrMessageEvent, run_context, response):
+            await on_agent_done(event, run_context, response)
+
+    @filter.on_decorating_result()
+    async def _on_decorating_result(self, event: AstrMessageEvent):
+        await on_decorating_result(event)
+
+    @filter.after_message_sent()
+    async def _after_message_sent(self, event: AstrMessageEvent):
+        await after_message_sent(event)
 
     # ---------------- 指令 ----------------
 

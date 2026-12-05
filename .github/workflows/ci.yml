@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        astrbot-version: ['4.28.0', '4.29.4']
+        astrbot-version: ['4.28.0', '4.29.4', '4.30.3']
     env:
       BOND_EXPECTED_ASTRBOT_VERSION: ${{ matrix.astrbot-version }}
     steps:

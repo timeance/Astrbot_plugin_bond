@@ -41,6 +41,7 @@ async def check(runtime_dir: Path) -> None:
     from astrbot_plugin_bond.core.taskregistry import TaskRegistry
     from astrbot_plugin_bond.main import BondPlugin
     from astrbot_plugin_bond.services.favor_service import FavorService
+    from astrbot_plugin_bond.services.diagnostics_service import DiagnosticRecorder
     from astrbot_plugin_bond.services.inject_service import InjectService
     from astrbot_plugin_bond.services.prompt_service import PromptService
     from astrbot_plugin_bond.storage.router import BotScopeStorageRouter
@@ -56,6 +57,10 @@ async def check(runtime_dir: Path) -> None:
         prompts=PromptService(runtime_dir / "prompts.json"),
         bot_id=BOT,
     )
+    recorder = DiagnosticRecorder(
+        runtime_dir / "diagnostics", deps.registry, True, detail_level="assessment"
+    )
+    deps.favor.diagnostics = recorder
 
     async def for_event(event):
         return deps
@@ -67,6 +72,17 @@ async def check(runtime_dir: Path) -> None:
             for_event=for_event, observe_bot=lambda _: None, known_bot_ids=lambda: [BOT]
         ),
     )
+
+    class DiagnosticHooks(BaseAgentRunHooks):
+        async def on_agent_begin(self, run_context):
+            handler = getattr(BondPlugin, "_on_agent_begin", None)
+            if handler is not None:
+                await handler(plugin, run_context.context.event, run_context)
+
+        async def on_agent_done(self, run_context, response):
+            handler = getattr(BondPlugin, "_on_agent_done", None)
+            if handler is not None:
+                await handler(plugin, run_context.context.event, run_context, response)
 
     def event(message_id):
         message = AstrBotMessage()
@@ -167,8 +183,14 @@ async def check(runtime_dir: Path) -> None:
             current = event(mode)
             async for _ in BondPlugin._on_group_msg(plugin, current):
                 pass
-            while deps.registry.size:
-                await asyncio.gather(*list(deps.registry._tasks))
+            # 诊断写入任务常驻至 recorder.close，只等待本条消息的关系观察。
+            await asyncio.gather(
+                *(
+                    task
+                    for task, name in deps.registry._tasks.items()
+                    if name.startswith("judge:")
+                )
+            )
             req = ProviderRequest(
                 prompt=current.message_str,
                 system_prompt="人格：克制、可靠。其他插件：保留原有策略。",
@@ -196,12 +218,37 @@ async def check(runtime_dir: Path) -> None:
                 request=req,
                 run_context=ContextWrapper(context=SimpleNamespace(event=current)),
                 tool_executor=OfflineExecutor(),
-                agent_hooks=BaseAgentRunHooks(),
+                agent_hooks=DiagnosticHooks(),
             )
             async for _ in runner.step_until_done(max_step=3):
                 pass
             assert runner.done()
             assert runner.get_final_llm_resp().completion_text == "合成完成"
+            exported = await recorder.export(BOT, "per_group")
+            if hasattr(BondPlugin, "_on_agent_begin") and hasattr(
+                BondPlugin, "_on_agent_done"
+            ):
+                ends = [
+                    row["fields"]
+                    for row in exported["rows"]
+                    if row["fields"].get("stage") == "main_agent"
+                    and row["fields"]["status"] != "started"
+                ]
+                assert len(ends) == 1
+                expected_reason = (
+                    getattr(runner.run_context, "run_end_reason", None) or "unknown"
+                )
+                assert ends[0]["end_reason"] == expected_reason
+                assert ends[0]["status"] == (
+                    "ok" if expected_reason == "completed" else "observed"
+                )
+                assert ends[0]["elapsed_ms"] >= 0
+                assert ends[0]["has_response"]
+                assert ends[0]["trace_id"] == next(
+                    row["fields"]["trace_id"]
+                    for row in exported["rows"]
+                    if row["kind"] == "render"
+                )
             assert len(provider.requests) == (1 if mode == "initial" else 2)
             for delivered in provider.requests:
                 systems = [
@@ -236,7 +283,9 @@ async def check(runtime_dir: Path) -> None:
             await BondPlugin._on_llm_req(plugin, event(mode + "-next"), next_req)
             assert "后台新印象" in next_req.system_prompt
             results.append(dict(mode=mode, provider_calls=len(provider.requests)))
+            await recorder.clear(BOT, "per_group")
     finally:
+        await recorder.close()
         await deps.registry.cancel_and_wait_all()
         await router.close()
     print(

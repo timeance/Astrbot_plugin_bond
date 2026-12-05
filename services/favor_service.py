@@ -27,6 +27,7 @@ from ..core.relationship import RelationshipTable
 from ..core.models import FavorChange, FavorRecord, LevelDef
 from ..storage.base import StorageBackend
 from ..core.scope import group_key, scope_mode as validate_scope
+from .diagnostic_capture import capture_stage
 
 
 class FavorService:
@@ -712,30 +713,31 @@ class FavorService:
             # 保留规则处理后的意图；事务层分别判定维护资格与一位小数计分。
             return deltas
 
-        result = await self._storage.apply_relation_change(
-            self.group_key(group_id),
-            user_id,
-            base_deltas,
-            event_id=event_id,
-            day=self._today().isoformat(),
-            caps=self._relation_caps,
-            cooldown_sec=cooldown_sec,
-            expected_revision=expected_revision,
-            reason=reason,
-            message=message,
-            effective=self._effective_affinity_raw,
-            effective_trust=self._effective_trust,
-            effective_familiarity=self._effective_familiarity,
-            decay=self._decay,
-            default_favor=self.default_favor,
-            transform=transform,
-            original_intent=original_intent,
-            day_start=self._day_start(),
-            day_end=self._day_end(),
-            origin_group_id=str(group_id),
-            trust_evidence=trust_evidence,
-            cooperation_daily_cap=0.6 * self._relation_policy.positive_multiplier,
-        )
+        with capture_stage("relation_save"):
+            result = await self._storage.apply_relation_change(
+                self.group_key(group_id),
+                user_id,
+                base_deltas,
+                event_id=event_id,
+                day=self._today().isoformat(),
+                caps=self._relation_caps,
+                cooldown_sec=cooldown_sec,
+                expected_revision=expected_revision,
+                reason=reason,
+                message=message,
+                effective=self._effective_affinity_raw,
+                effective_trust=self._effective_trust,
+                effective_familiarity=self._effective_familiarity,
+                decay=self._decay,
+                default_favor=self.default_favor,
+                transform=transform,
+                original_intent=original_intent,
+                day_start=self._day_start(),
+                day_end=self._day_end(),
+                origin_group_id=str(group_id),
+                trust_evidence=trust_evidence,
+                cooperation_daily_cap=0.6 * self._relation_policy.positive_multiplier,
+            )
 
         self._diagnose_change(
             group_id,

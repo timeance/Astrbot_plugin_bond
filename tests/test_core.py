@@ -1087,7 +1087,7 @@ class TestImpressionStorage:
             async def resolve_display_name(self, umo=""):
                 return "小千"
 
-            async def resolve_summary_provider(self):
+            async def resolve_summary_provider(self, umo=""):
                 return _HangProvider()
 
         svc = ImpressionService(

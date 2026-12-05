@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import os
 import sys
@@ -33,24 +34,40 @@ async def _check_persona(context, judge) -> None:
         SelfImpressionService,
     )
 
-    manager = PersonaManager(None, SimpleNamespace(default_conf={}))
+    conversation = SimpleNamespace(persona_id="synthetic-one")
+    config_manager = SimpleNamespace(
+        default_conf={},
+        get_conf=lambda _: {
+            "agent": {
+                "runtime": "astrbot",
+                "config": {"persona": {"persona_id": conversation.persona_id}},
+            }
+        },
+    )
+    manager = PersonaManager(None, config_manager)
     manager.personas_v3 = [
         {"name": "synthetic-one", "prompt": "合成人格一"},
         {"name": "synthetic-two", "prompt": "合成人格二"},
     ]
-    conversation = SimpleNamespace(persona_id="synthetic-one")
     conversations = SimpleNamespace(
         get_curr_conversation_id=AsyncMock(return_value="synthetic-conversation"),
         get_conversation=AsyncMock(return_value=conversation),
     )
-    # 只替换会话与偏好存储，使用宿主真实的人格选择器。
+    legacy = (
+        "conversation_persona_id"
+        in inspect.signature(manager.resolve_selected_persona).parameters
+    )
+    preference_reader = (
+        "astrbot.core.persona_mgr.sp.get_async"
+        if legacy
+        else "astrbot.core.persona_mgr.get_overrides"
+    )
+    # 替换会话、配置与偏好存储，保留各版本宿主的真实人格选择器。
     with (
         patch.object(context, "persona_manager", manager),
         patch.object(context, "conversation_manager", conversations),
-        patch.object(
-            context, "astrbot_config_mgr", SimpleNamespace(get_conf=lambda _: {})
-        ),
-        patch("astrbot.core.persona_mgr.sp.get_async", new=AsyncMock(return_value={})),
+        patch.object(context, "astrbot_config_mgr", config_manager),
+        patch(preference_reader, new=AsyncMock(return_value={} if legacy else set())),
     ):
         impression = SelfImpressionService(context)
         for persona_id, prompt in (

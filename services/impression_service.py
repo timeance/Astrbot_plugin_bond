@@ -17,6 +17,7 @@ from ..core.impression import build_summary_prompt, parse_summary, stats_tags
 from ..storage.base import StorageBackend
 from ..core.scope import group_key
 from ..core.taskregistry import TaskRegistry
+from .diagnostic_capture import capture_stage, response_summary
 
 
 class ImpressionService:
@@ -56,10 +57,14 @@ class ImpressionService:
 
     async def _call_llm(self, provider, prompt: str):
         """带超时的 text_chat（X3）；超时抛 TimeoutError 由调用方降级。"""
-        call = provider.text_chat(prompt=prompt)
-        if self._timeout_sec > 0:
-            call = asyncio.wait_for(call, timeout=self._timeout_sec)
-        return await call
+        with capture_stage("impression_call") as summary:
+            call = provider.text_chat(prompt=prompt)
+            if self._timeout_sec > 0:
+                call = asyncio.wait_for(call, timeout=self._timeout_sec)
+            response = await call
+            if summary is not None:
+                summary.update(response_summary(response))
+            return response
 
     def bind_summarizer(self, judge) -> None:
         """注入 JudgeService（借其 provider 解析与人格名，用于印象汇总调用）。"""
@@ -68,7 +73,7 @@ class ImpressionService:
     async def maybe_refresh(self, group_id: str, user_id: str, umo: str = "") -> None:
         """每次有效评审后调用：每 interval 次触发一次后台印象刷新（不阻塞、失败静默）。
 
-        umo: 会话标识（用于解析当前人格名）；后台任务持引用防 GC。
+        umo: 会话标识（用于解析当前人格名和模型）；后台任务持引用防 GC。
         仅累计上次成功汇总之后的有效评审；同一成员最多运行一个汇总任务。
         """
         if self._summarizer is None:
@@ -181,7 +186,7 @@ class ImpressionService:
             # 人格名与 provider 走 JudgeService 公共方法（解析当前会话人格，
             # 失败回落 bot_name），与评审链路同源
             persona_name = await self._summarizer.resolve_display_name(umo)
-            provider = await self._summarizer.resolve_summary_provider()
+            provider = await self._summarizer.resolve_summary_provider(umo=umo)
             if provider is None:
                 return False, "模型不可用，请检查模型配置后重试。"
             if self._points_mode:

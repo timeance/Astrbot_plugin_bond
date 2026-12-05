@@ -32,6 +32,7 @@ def test_summary_keeps_unknowns_and_excludes_manual_drift():
                 ),
                 row("call", status="ok"),
                 row("call", status="budget"),
+                row("call", status="skipped", reason="unavailable"),
                 row(
                     "relation",
                     reason="automatic",
@@ -49,6 +50,7 @@ def test_summary_keeps_unknowns_and_excludes_manual_drift():
     )
     assert result["unique_recorded_assessment_events"] == 1
     assert result["provider_calls"] == result["budget_skips"] == 1
+    assert result["unavailable_provider_skips"] == 1
     assert result["provider_tokens"] is None
     assert result["automatic_delta_sum"] == {
         "trust": 0,

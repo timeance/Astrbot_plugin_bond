@@ -158,7 +158,7 @@ class Summary:
     async def resolve_display_name(self, umo):
         return "合成Bot"
 
-    async def resolve_summary_provider(self):
+    async def resolve_summary_provider(self, umo=""):
         return self
 
     async def text_chat(self, *, prompt):

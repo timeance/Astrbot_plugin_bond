@@ -164,7 +164,7 @@ def test_impression_counts_new_evaluations_and_survives_restart(backend):
         async def resolve_display_name(self, umo):
             return "测试"
 
-        async def resolve_summary_provider(self):
+        async def resolve_summary_provider(self, umo=""):
             return self
 
         async def text_chat(self, **kw):
@@ -201,7 +201,7 @@ def test_reversed_impression_evidence_never_reaches_model(backend, points_mode):
         async def resolve_display_name(self, umo):
             return "测试"
 
-        async def resolve_summary_provider(self):
+        async def resolve_summary_provider(self, umo=""):
             return self
 
         async def text_chat(self, prompt):

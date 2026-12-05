@@ -26,13 +26,15 @@ TEXT = "请解释这个问题"
 class Summary:
     def __init__(self):
         self.prompts = []
+        self.umos = []
         self.result = "印象:愿意认真交流\n标签:友善"
         self.error = None
 
     async def resolve_display_name(self, umo):
         return "合成 Bot"
 
-    async def resolve_summary_provider(self):
+    async def resolve_summary_provider(self, umo=""):
+        self.umos.append(umo)
         return self
 
     async def text_chat(self, *, prompt):
@@ -133,6 +135,45 @@ async def seed_previous(store):
     return progress(store, GLOBAL_GROUP)
 
 
+@pytest.mark.parametrize(
+    "provider_id,force_session", [(None, False), ("fixed", False), ("fixed", True)]
+)
+def test_summary_provider_uses_umo_and_preserves_explicit_priority(
+    provider_id, force_session
+):
+    from unittest.mock import AsyncMock, Mock
+
+    with offline_listener():
+        from astrbot_plugin_bond.services.judge_service import JudgeService
+
+        session, fixed = object(), object()
+        context = SimpleNamespace(
+            get_using_provider=AsyncMock(return_value=session),
+            get_provider_by_id=Mock(return_value=fixed),
+        )
+        judge = JudgeService(
+            context,
+            None,
+            enabled=False,
+            provider_id=provider_id,
+            cooldown_sec=120,
+            max_abs_delta=3,
+            only_when_at_or_reply=True,
+            prompt_template="",
+            force_session_model=force_session,
+            follow_maisoul=False,
+        )
+        result = asyncio.run(judge.resolve_summary_provider("synthetic:group:7002"))
+        if provider_id and not force_session:
+            assert result is fixed
+            context.get_provider_by_id.assert_called_once_with("fixed")
+            context.get_using_provider.assert_not_called()
+        else:
+            assert result is session
+            context.get_using_provider.assert_awaited_once_with("synthetic:group:7002")
+            context.get_provider_by_id.assert_not_called()
+
+
 def test_global_listener_uses_eight_new_valid_judges_across_groups(tmp_path):
     async def run():
         router = BotScopeStorageRouter(tmp_path)
@@ -177,6 +218,7 @@ def test_global_listener_uses_eight_new_valid_judges_across_groups(tmp_path):
                 first = await deps.favor.get("7001", USER)
                 second = await deps.favor.get("7002", USER)
                 assert first.impression == second.impression == "愿意认真交流"
+                assert deps.judge.umos == ["synthetic:group:7002"]
                 assert progress(store, GLOBAL_GROUP)[0] > previous[0]
 
                 await send(listener, components, clock, deps, "7001", 7)

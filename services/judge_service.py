@@ -152,7 +152,7 @@ class JudgeService:
             return None
         return result
 
-    async def _resolve_provider(self, event: AstrMessageEvent):
+    async def _resolve_provider(self, event: AstrMessageEvent, *, umo: str = ""):
         """解析评估用模型：麦麦联动 > force_session_model/provider_id > 会话主模型。
 
         follow_maisoul（默认开）优先取麦麦 replyer 当前绑定的 provider——
@@ -166,7 +166,7 @@ class JudgeService:
                     return prov
             if self._provider_id and not self._force_session_model:
                 return self._context.get_provider_by_id(self._provider_id)
-            umo = getattr(event, "unified_msg_origin", "") if event else ""
+            umo = getattr(event, "unified_msg_origin", "") if event else umo
             res = self._context.get_using_provider(umo)
             return await res if inspect.isawaitable(res) else res
         except Exception as e:
@@ -217,24 +217,27 @@ class JudgeService:
             if pm is None:
                 return self._bot_name, ""
             umo = umo or ""
-            conv_persona = None
-            cm = getattr(self._context, "conversation_manager", None)
-            if umo and cm:
-                cid = await cm.get_curr_conversation_id(umo)
-                conv = await cm.get_conversation(umo, cid) if cid else None
-                conv_persona = getattr(conv, "persona_id", None) if conv else None
-            provider_settings: dict = {}
-            try:
-                cfg = self._context.get_config(umo or None)
-                provider_settings = (cfg or {}).get("provider_settings", {}) or {}
-            except Exception:
-                pass
-            persona_id, persona, _, _ = await pm.resolve_selected_persona(
-                umo=umo,
-                conversation_persona_id=conv_persona,
-                platform_name=platform_name,
-                provider_settings=provider_settings,
-            )
+            resolve = pm.resolve_selected_persona
+            parameters = inspect.signature(resolve).parameters
+            kwargs = {"umo": umo, "platform_name": platform_name}
+            if "conversation_persona_id" in parameters:
+                conv_persona = None
+                cm = getattr(self._context, "conversation_manager", None)
+                if umo and cm:
+                    cid = await cm.get_curr_conversation_id(umo)
+                    conv = await cm.get_conversation(umo, cid) if cid else None
+                    conv_persona = getattr(conv, "persona_id", None) if conv else None
+                kwargs["conversation_persona_id"] = conv_persona
+            if "provider_settings" in parameters:
+                provider_settings: dict = {}
+                try:
+                    cfg = self._context.get_config(umo or None)
+                    provider_settings = (cfg or {}).get("provider_settings", {}) or {}
+                except Exception:
+                    pass
+                kwargs["provider_settings"] = provider_settings
+            selected = await resolve(**kwargs)
+            persona_id, persona = selected[:2]
             if persona:
                 name = str(persona.get("name") or persona_id or self._bot_name)
                 return name, str(persona.get("prompt") or "")
@@ -249,9 +252,9 @@ class JudgeService:
         """兜底称呼（follow_persona 关闭或解析失败时使用）。"""
         return self._bot_name
 
-    async def resolve_summary_provider(self):
-        """印象汇总用 provider（与评审同源解析）。无事件上下文，走会话默认。"""
-        return await self._resolve_provider(None)
+    async def resolve_summary_provider(self, umo: str = ""):
+        """印象汇总沿用调用方的会话模型选择，显式模型及联动配置仍优先。"""
+        return await self._resolve_provider(None, umo=umo)
 
     async def resolve_display_name(self, umo: str = "") -> str:
         """当前会话生效人格的展示名（印象汇总等用）；解析失败回落 bot_name。"""

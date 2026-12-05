@@ -703,6 +703,29 @@ test('each new visit uses the host context instead of the previous manual choice
  const next=harness({window});assert.equal(next.ui.theme.value,'dark');
 });
 
+test('host data-theme changes and tokens yield to an explicit manual theme',()=>{
+ let mutation,notify,observed;
+ const styles=new Map();
+ const root={dataset:{theme:'light'},style:{setProperty:(key,value)=>styles.set(key,value)}};
+ const {ui}=harness({document:{documentElement:root},MutationObserver:class {
+  constructor(callback){mutation=callback;}
+  observe(target,options){observed={target,options};}
+  disconnect(){}
+ },window:{AstrBotPluginPage:{onContext:callback=>{notify=callback;}}}});
+ assert.equal(observed.target,root);
+ assert.deepEqual(Array.from(observed.options.attributeFilter),['data-theme']);
+ root.dataset.theme='dark';mutation();assert.equal(ui.theme.value,'dark');
+ ui.toggleTheme();assert.equal(ui.theme.value,'light');
+ assert.equal(root.dataset.bondThemeManual,'true');
+ root.style.setProperty('color-scheme','dark');notify({isDark:true});mutation();
+ assert.equal(ui.theme.value,'light');assert.equal(styles.get('color-scheme'),'light');
+ const css=fs.readFileSync(path.join(__dirname,'../pages/dashboard/app.css'),'utf8');
+ for(const token of ['text','text-secondary','background','surface','border','primary','on-primary','error'])assert.ok(css.includes(`--astrbot-color-${token}`));
+ assert.match(css,/:root:not\(\[data-bond-theme-manual="true"\]\)/);
+ assert.match(css,/@media \(max-width: 420px\)/);
+ assert.match(css,/grid-template-columns: repeat\(auto-fit, minmax\(46px, 1fr\)\)/);
+});
+
 test('quick start layout, section defaults and theme styling match the page contract',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../pages/dashboard/app.js'),'utf8');
  const css=fs.readFileSync(path.join(__dirname,'../pages/dashboard/app.css'),'utf8');

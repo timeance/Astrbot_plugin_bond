@@ -48,7 +48,7 @@ def test_impression_interval_consumes_the_full_scheduled_batch(backend):
             async def resolve_display_name(self, umo):
                 return "测试"
 
-            async def resolve_summary_provider(self):
+            async def resolve_summary_provider(self, umo=""):
                 return self
 
             async def text_chat(self, *, prompt):
@@ -218,7 +218,7 @@ def test_revoked_scheduled_evidence_never_calls_summary(backend, points_mode):
             async def resolve_display_name(self, umo):
                 return "测试"
 
-            async def resolve_summary_provider(self):
+            async def resolve_summary_provider(self, umo=""):
                 return self
 
             async def text_chat(self, *, prompt):
@@ -260,7 +260,7 @@ def test_scheduled_impression_cancels_without_committing(backend):
             async def resolve_display_name(self, umo):
                 return "测试"
 
-            async def resolve_summary_provider(self):
+            async def resolve_summary_provider(self, umo=""):
                 return self
 
             async def text_chat(self, *, prompt):

@@ -16,6 +16,160 @@ from astrbot_plugin_bond.services.diagnostic_capture import (
 from astrbot_plugin_bond.core.assessment import Interaction
 
 
+@pytest.mark.parametrize(
+    "reason,status",
+    [
+        ("completed", "ok"),
+        ("error", "failed"),
+        ("cancelled", "cancelled"),
+        ("max_steps", "limited"),
+        (None, "observed"),
+    ],
+)
+def test_main_lifecycle_is_bound_redacted_and_separate_from_saves(
+    tmp_path, reason, status
+):
+    from astrbot_plugin_bond.tests.research_support import offline_listener
+    from astrbot_plugin_bond.tests.test_relation_snapshot import (
+        make_deps,
+        message,
+        request,
+        drain,
+    )
+    from astrbot_plugin_bond.storage.router import BotScopeStorageRouter
+    from astrbot_plugin_bond.services.diagnostics_service import DiagnosticRecorder
+    from astrbot_plugin_bond.core.taskregistry import TaskRegistry
+
+    async def run(listener, components):
+        router = BotScopeStorageRouter(tmp_path)
+        deps = await make_deps(listener, router, tmp_path)
+        recorder = DiagnosticRecorder(
+            tmp_path / "diagnostics", TaskRegistry(), True, detail_level="assessment"
+        )
+        deps.favor.diagnostics = recorder
+        event = message(components)
+        context = SimpleNamespace(
+            context=SimpleNamespace(event=event),
+            run_end_reason=reason,
+            run_error="synthetic-secret",
+        )
+        if reason is None:
+            del context.run_end_reason
+        await listener.on_agent_begin(event, context)
+        await listener.on_agent_done(event, context, None)
+        assert not (await recorder.export("10001", "per_group"))["rows"]
+        await listener.on_group_message(deps, event)
+        await listener.on_llm_request(deps, event, request())
+        await drain(deps)
+        await listener.on_agent_begin(event, context)
+        unrelated_run = SimpleNamespace(context=context.context, run_end_reason="error")
+        await listener.on_agent_done(event, unrelated_run, None)
+        response = (
+            SimpleNamespace(
+                completion_text="synthetic-secret-response",
+                tools_call_name=["synthetic-secret-tool"],
+            )
+            if reason in ("completed", "max_steps")
+            else None
+        )
+        await listener.on_agent_done(event, context, response)
+        await listener.on_agent_done(event, context, response)
+        await listener.on_decorating_result(event)
+        await listener.after_message_sent(event)
+        rows = (await recorder.export("10001", "per_group"))["rows"]
+        ends = [
+            r["fields"]
+            for r in rows
+            if r["fields"].get("stage") == "main_agent"
+            and r["fields"]["status"] != "started"
+        ]
+        assert len(ends) == 1
+        assert (
+            ends[0]["end_reason"] == (reason or "unknown")
+            and ends[0]["status"] == status
+        )
+        assert ends[0]["elapsed_ms"] >= 0
+        assert ends[0]["has_response"] is (response is not None)
+        assert ends[0]["tool_calls"] == (1 if response is not None else 0)
+        assert len({r["fields"]["trace_id"] for r in rows}) == 1
+        send = [
+            r["fields"] for r in rows if r["fields"].get("stage") == "platform_send"
+        ]
+        assert [r["status"] for r in send] == ["started", "stage_finished"]
+        assert send[-1]["elapsed_ms"] >= 0
+        assert any(
+            r["kind"] == "assessment" and r["fields"]["reason"] == "disabled"
+            for r in rows
+        )
+        assert all(r["kind"] != "content" for r in rows)
+        assert "synthetic-secret" not in json.dumps(rows)
+
+        # 改变身份后不能追加到原交互，清除后原 capture 也不能重新填充记录。
+        event.message_obj.message_id = "different"
+        await listener.on_decorating_result(event)
+        await listener.after_message_sent(event)
+        assert (await recorder.export("10001", "per_group"))["rows"] == rows
+        event.message_obj.message_id = "one"
+        await recorder.clear("10001", "per_group")
+        await listener.on_agent_begin(event, context)
+        await listener.on_agent_done(event, context, response)
+        assert not (await recorder.export("10001", "per_group"))["rows"]
+        await recorder.close()
+        await router.close()
+
+    with offline_listener() as (listener, components, _):
+        asyncio.run(run(listener, components))
+
+
+@pytest.mark.parametrize(
+    "failure", [None, RuntimeError, asyncio.CancelledError, TimeoutError]
+)
+def test_stage_observation_preserves_exceptions_and_bounds_summary(tmp_path, failure):
+    from astrbot_plugin_bond.services.diagnostic_capture import (
+        capture_stage,
+        response_summary,
+    )
+    from astrbot_plugin_bond.services.diagnostics_service import DiagnosticRecorder
+    from astrbot_plugin_bond.core.taskregistry import TaskRegistry
+
+    async def run():
+        recorder = DiagnosticRecorder(
+            tmp_path / "diagnostics", TaskRegistry(), True, detail_level="assessment"
+        )
+        favor = SimpleNamespace(diagnostics=recorder, scope_mode="per_group")
+        token = CURRENT.set(
+            create_capture(favor, "10001", "20001", "30001", "test", "one")
+        )
+
+        def execute():
+            with capture_stage("model_call", tier="small") as fields:
+                if failure:
+                    raise failure("synthetic-secret")
+                fields.update(response_summary(None))
+
+        try:
+            if failure:
+                with pytest.raises(failure):
+                    execute()
+            else:
+                execute()
+        finally:
+            CURRENT.reset(token)
+        rows = (await recorder.export("10001", "per_group"))["rows"]
+        expected = {
+            None: "ok",
+            RuntimeError: "failed",
+            asyncio.CancelledError: "cancelled",
+            TimeoutError: "timeout",
+        }[failure]
+        assert [r["fields"]["status"] for r in rows] == ["started", expected]
+        assert rows[-1]["fields"]["elapsed_ms"] >= 0
+        assert "synthetic-secret" not in json.dumps(rows)
+        await recorder.close()
+
+    asyncio.run(run())
+
+
 class Sink:
     enabled = True
 
@@ -153,6 +307,8 @@ def test_real_listener_flow_uses_one_trace_and_freezes_request(tmp_path):
             next(c["data"]["system_prompt"] for c in content if c["stage"] == "request")
             == expected_system
         )
+        stages = {r["fields"]["stage"] for r in rows if r["kind"] == "lifecycle"}
+        assert {"injection", "model_call", "call_save", "relation_save"} <= stages
         await recorder.clear("10001", "per_group")
         await listener.on_llm_response(
             deps, event, SimpleNamespace(completion_text="old late response")

@@ -47,6 +47,47 @@ def remember(service, current):
     service.remember_admitted_interaction(current)
 
 
+@pytest.mark.parametrize("clear_before_review", [False, True])
+def test_deferred_review_reuses_capture_and_clear_generation(
+    tmp_path, clear_before_review
+):
+    from astrbot_plugin_bond.services.diagnostics_service import DiagnosticRecorder
+    from astrbot_plugin_bond.core.taskregistry import TaskRegistry
+
+    async def run():
+        db, favor, service, _ = await setup(
+            tmp_path,
+            Provider(candidate()),
+            Provider(reviewed()),
+            large_provider_id="large",
+        )
+        recorder = DiagnosticRecorder(
+            tmp_path / "diagnostics", TaskRegistry(), True, detail_level="assessment"
+        )
+        favor.diagnostics = recorder
+        current = interaction("长度是12厘米", message="current")
+        remember(service, current)
+        assert await service.assess(current, directed=True) == "pending_outcome"
+        rows = (await recorder.export("123", "per_group"))["rows"]
+        assert rows
+        trace = rows[0]["fields"]["trace_id"]
+        if clear_before_review:
+            await recorder.clear("123", "per_group")
+        service.remember_bot_reply(current, "按12乘4，周长是48厘米")
+        assert await service.review_outcome(current) == "accepted"
+        assert (await favor.get_relation("789", "456")).trust == 0.3
+        rows = (await recorder.export("123", "per_group"))["rows"]
+        if clear_before_review:
+            assert not rows
+        else:
+            assert {r["fields"]["trace_id"] for r in rows} == {trace}
+            assert any(r["fields"].get("stage") == "relation_save" for r in rows)
+        await recorder.close()
+        await db.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("order", ["before", "after", "during", "finishing"])
 def test_candidate_uses_one_review_for_bound_final_response(tmp_path, order):
     async def run():

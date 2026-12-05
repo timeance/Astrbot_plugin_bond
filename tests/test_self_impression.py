@@ -4,7 +4,7 @@ import asyncio
 import copy
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock, call, create_autospec
 
 import pytest
 
@@ -13,6 +13,13 @@ from astrbot_plugin_bond.services.self_impression_service import SelfImpressionS
 TITLE = "谨慎的熟人"
 SENTENCE = "你总是认真交流，是我愿意慢慢了解的人。"
 UMO = "synthetic:GroupMessage:7001"
+
+
+async def legacy_persona(
+    *, umo, conversation_persona_id, platform_name, provider_settings=None
+):
+    """保留旧版宿主的明确签名，避免宽松 Mock 掩盖接口差异。"""
+    raise NotImplementedError
 
 
 class Record:
@@ -58,13 +65,14 @@ def deps():
             return_value={"provider_settings": {"default_personality": "默认人格"}}
         ),
         persona_manager=SimpleNamespace(
-            resolve_selected_persona=AsyncMock(
+            resolve_selected_persona=create_autospec(
+                legacy_persona,
                 return_value=(
                     "persona-selected",
                     {"name": "合成档案员", "prompt": "你是一位严谨的档案管理员。"},
                     None,
                     None,
-                )
+                ),
             )
         ),
         conversation_manager=SimpleNamespace(
@@ -173,6 +181,24 @@ def test_awaitable_session_provider_is_supported(deps):
     deps.context.get_using_provider = AsyncMock(return_value=deps.provider)
     assert query(deps) == SENTENCE
     deps.context.get_using_provider.assert_awaited_once_with(UMO)
+
+
+@pytest.mark.parametrize("persona_enabled", [True, False])
+def test_current_persona_api_uses_host_session_selection(deps, persona_enabled):
+    async def resolve(*, umo, platform_name):
+        assert umo == UMO
+        assert platform_name == "synthetic-platform"
+        persona = {"name": "会话人格", "prompt": "当前群聊的有效人格。"}
+        return "session-persona", persona if persona_enabled else None, False
+
+    deps.context.persona_manager.resolve_selected_persona = resolve
+    deps.context.get_config.side_effect = AssertionError("新版宿主自行选择配置")
+    deps.context.conversation_manager.get_curr_conversation_id.side_effect = (
+        AssertionError("新版宿主不接受旧会话人格参数")
+    )
+    assert query(deps) == SENTENCE
+    system = deps.provider.text_chat.await_args.kwargs["system_prompt"]
+    assert ("当前群聊的有效人格。" in system) is persona_enabled
 
 
 def test_global_scope_only_sends_shared_title_and_never_reads_profile(deps):
