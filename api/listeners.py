@@ -17,7 +17,16 @@ from astrbot.api.provider import ProviderRequest
 
 from ..core.assessment import Interaction, is_control_command, locally_relevant
 from ..core.taskregistry import TaskRegistry
-from ..services.diagnostic_capture import CURRENT, event_capture, request_content
+from ..services.diagnostic_capture import (
+    CURRENT,
+    begin_bound_stage,
+    capture_stage,
+    event_capture,
+    finish_bound_stage,
+    record_bound_response,
+    request_content,
+    response_summary,
+)
 from ..services.favor_service import FavorService
 from ..services.impression_service import ImpressionService
 from ..services.inject_service import InjectService
@@ -284,19 +293,22 @@ async def submit_group_candidate(runtime, event):
         return "temporary"
     event._bond_assessment_binding = (deps, interaction)
     deps.assessment.remember_admitted_interaction(interaction)
-    return await deps.registry.spawn(
-        deps.assessment.assess(interaction, directed=True, admission_state=state),
-        name=f"external-assessment:{group}/{member}",
-    )
+    capture = event_capture(deps, event)
+    if capture is not None:
+        capture.content("chat", {"text": text, "reply_text": interaction.reply_text})
+    token = CURRENT.set(capture)
+    try:
+        return await deps.registry.spawn(
+            deps.assessment.assess(interaction, directed=True, admission_state=state),
+            name=f"external-assessment:{group}/{member}",
+        )
+    finally:
+        CURRENT.reset(token)
 
 
 async def on_llm_response(deps: Deps, event: AstrMessageEvent, response) -> None:
     """使用入场时冻结的服务与身份，不按回复完成时的配置重新选择空间。"""
-    capture = event_capture(deps, event)
-    if capture is not None:
-        capture.content(
-            "response", {"text": getattr(response, "completion_text", None)}
-        )
+    record_bound_response(event, response)
     binding = getattr(event, "_bond_assessment_binding", None)
     if not isinstance(binding, tuple) or len(binding) != 2 or binding[0] is not deps:
         return
@@ -313,6 +325,40 @@ async def on_llm_response(deps: Deps, event: AstrMessageEvent, response) -> None
                 deps.assessment.review_outcome(interaction),
                 name=f"trust-outcome:{interaction.group_id}/{interaction.user_id}",
             )
+
+
+async def on_agent_begin(event, run_context):
+    if getattr(getattr(run_context, "context", None), "event", None) is event:
+        begin_bound_stage(event, "main_agent", run_context=run_context)
+
+
+async def on_agent_done(event, run_context, response):
+    if getattr(getattr(run_context, "context", None), "event", None) is not event:
+        return
+    reason = getattr(run_context, "run_end_reason", None) or "unknown"
+    statuses = {
+        "completed": "ok",
+        "error": "failed",
+        "cancelled": "cancelled",
+        "max_steps": "limited",
+    }
+    finish_bound_stage(
+        event,
+        "main_agent",
+        statuses.get(reason, "observed"),
+        run_context=run_context,
+        end_reason=reason if reason in statuses else "unknown",
+        **response_summary(response),
+    )
+
+
+async def on_decorating_result(event):
+    begin_bound_stage(event, "platform_send")
+
+
+async def after_message_sent(event):
+    # 宿主捕获适配器发送异常后仍可能触发本钩子。
+    finish_bound_stage(event, "platform_send", "stage_finished")
 
 
 # X10：后台评审任务经 Deps.registry（TaskRegistry）发起——裸 create_task
@@ -425,11 +471,10 @@ async def on_group_message(
             await deps.favor.update_member_names(
                 str(group_id), str(user_id), nickname, card
             )
-            if (
-                deps.assessment is not None
-                and deps.assessment.config.enabled
-                and text.strip()
-            ):
+            assessment_enabled = (
+                deps.assessment is not None and deps.assessment.config.enabled
+            )
+            if assessment_enabled and text.strip():
                 interaction = admitted_interaction or Interaction(
                     event.bot_id,
                     event.group_id,
@@ -449,6 +494,14 @@ async def on_group_message(
                     await deps.impressions.maybe_refresh(
                         group_id, user_id, umo=event.unified_msg_origin
                     )
+            elif diagnostic_capture is not None:
+                deps.favor.record_diagnostic(
+                    group_id,
+                    user_id,
+                    "assessment",
+                    status="filtered" if assessment_enabled else "disabled",
+                    reason="empty" if assessment_enabled else "disabled",
+                )
         except Exception:
             # 意外异常属疑难：warning 必须带堆栈，否则后台静默死因不可查
             logger.warning(
@@ -460,7 +513,11 @@ async def on_group_message(
 
         # 普通群消息也观察跨桶；取消卸载时不再发起后续后台工作。
         if deps.titles is not None and title_interaction:
-            await deps.titles.observe(event)
+            title_token = CURRENT.set(diagnostic_capture)
+            try:
+                await deps.titles.observe(event)
+            finally:
+                CURRENT.reset(title_token)
 
     deps.registry.spawn(_bg(), name=f"judge:{group_id}/{user_id}")
 
@@ -503,9 +560,12 @@ async def on_llm_request(
     capture = event_capture(deps, event)
     diagnostic_token = CURRENT.set(capture)
     try:
-        # 必须在身份读取和快照尝试之前清理；失败、私聊与关闭注入也适用。
-        clear_relation_injection(req, event=event)
-        await _on_llm_request_inner(deps, event, req)
+        with capture_stage("injection") as stage:
+            # 必须在身份读取和快照尝试之前清理；失败、私聊与关闭注入也适用。
+            clear_relation_injection(req, event=event)
+            status = await _on_llm_request_inner(deps, event, req)
+            if stage is not None:
+                stage["status"] = status
     except Exception:
         logger.warning(
             "[八千代] 注入链路异常，本次跳过注入（不影响对话）", exc_info=True
@@ -522,23 +582,31 @@ async def on_llm_request(
 
 async def _on_llm_request_inner(
     deps: Deps, event: AstrMessageEvent, req: ProviderRequest
-) -> None:
+) -> str:
     group_id, user_id = event.get_group_id(), event.get_sender_id()
     if not group_id or not user_id:
-        return
+        return "skipped"
     # 没经过消息入口的请求可首次捕获；已入场的请求只能复用原空间的快照。
     origin, snapshot = await _freeze_relation(deps, event)
     if snapshot is None:
-        return
+        origin.favor.record_diagnostic(
+            group_id,
+            user_id,
+            "render",
+            status="skipped",
+            reason="disabled" if not origin.inject_enabled else "unavailable",
+        )
+        return "skipped"
     if snapshot.block:
         clear_relation_injection(req, event=event)
         origin.inject.inject(req, snapshot.block)
         req._bond_injected_snapshot = snapshot
+    status = "injected" if snapshot.block else "skipped"
     origin.favor.record_diagnostic(
         group_id,
         user_id,
         "render",
-        status="injected" if snapshot.block else "skipped",
+        status=status,
         after=dict(
             familiarity=snapshot.familiarity,
             affinity=snapshot.affinity,
@@ -549,3 +617,4 @@ async def _on_llm_request_inner(
         material_hash=json.loads(snapshot.materials_json).get("material_hash"),
         material_selection=json.loads(snapshot.materials_json).get("selection"),
     )
+    return status

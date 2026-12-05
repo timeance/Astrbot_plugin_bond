@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -19,6 +22,23 @@ class Capture:
     user: str
     trace_id: str
     generation: object
+
+    def record(self, stage, status, **fields):
+        try:
+            self.recorder.emit(
+                self.bot,
+                self.mode,
+                self.group,
+                self.user,
+                "lifecycle",
+                trace_id=self.trace_id,
+                generation=self.generation,
+                stage=stage,
+                status=status,
+                **fields,
+            )
+        except Exception:
+            pass
 
     def content(self, stage, content):
         try:
@@ -81,13 +101,7 @@ def interaction_capture(favor, interaction):
 
 def event_capture(deps, event):
     try:
-        identity = (
-            str(event.get_self_id() or ""),
-            str(event.get_group_id() or ""),
-            str(event.get_sender_id() or ""),
-            str(event.get_platform_name() or ""),
-            str(getattr(getattr(event, "message_obj", None), "message_id", "") or ""),
-        )
+        identity = _event_identity(event)
         binding = getattr(event, "_bond_diagnostic_capture", None)
         if isinstance(binding, tuple) and binding[0] == identity:
             return binding[1]
@@ -102,6 +116,103 @@ def capture_content(stage, content):
     capture = CURRENT.get()
     if capture is not None:
         capture.content(stage, content)
+
+
+@contextmanager
+def capture_stage(stage, **fields):
+    """观察本插件实际执行的阶段；错误只记录类别，原异常继续交给调用方。"""
+    capture = CURRENT.get()
+    if capture is None:
+        yield None
+        return
+    started = time.perf_counter()
+    status = None
+    capture.record(stage, "started", **fields)
+    try:
+        yield fields
+    except asyncio.CancelledError:
+        status = "cancelled"
+        raise
+    except (TimeoutError, asyncio.TimeoutError):
+        status = "timeout"
+        raise
+    except Exception:
+        status = "failed"
+        raise
+    finally:
+        reported_status = fields.pop("status", "ok")
+        capture.record(
+            stage,
+            status or reported_status,
+            elapsed_ms=(time.perf_counter() - started) * 1000,
+            **fields,
+        )
+
+
+def _event_identity(event):
+    return (
+        str(event.get_self_id() or ""),
+        str(event.get_group_id() or ""),
+        str(event.get_sender_id() or ""),
+        str(event.get_platform_name() or ""),
+        str(getattr(getattr(event, "message_obj", None), "message_id", "") or ""),
+    )
+
+
+def bound_capture(event):
+    """迟到钩子只接受原事件身份与原清除代次，不重新选择 Bot/空间。"""
+    try:
+        binding = getattr(event, "_bond_diagnostic_capture", None)
+        if isinstance(binding, tuple) and binding[0] == _event_identity(event):
+            return binding[1]
+    except Exception:
+        pass
+    return None
+
+
+def begin_bound_stage(event, stage, *, run_context=None):
+    capture = bound_capture(event)
+    if capture is None:
+        return
+    binding = getattr(event, "_bond_diagnostic_stages", None)
+    if not isinstance(binding, tuple) or binding[0] is not capture:
+        binding = (capture, {})
+        event._bond_diagnostic_stages = binding
+    if stage not in binding[1]:
+        binding[1][stage] = (run_context, time.perf_counter())
+        capture.record(stage, "started")
+
+
+def finish_bound_stage(event, stage, status, *, run_context=None, **fields):
+    capture = bound_capture(event)
+    binding = getattr(event, "_bond_diagnostic_stages", None)
+    if capture is None or not isinstance(binding, tuple) or binding[0] is not capture:
+        return
+    active = binding[1].get(stage)
+    if active is None or active[0] is not run_context:
+        return
+    # 主链只记一次终态。同一事件可经过多轮发送。
+    if run_context is None:
+        del binding[1][stage]
+    else:
+        binding[1][stage] = None
+    capture.record(
+        stage, status, elapsed_ms=(time.perf_counter() - active[1]) * 1000, **fields
+    )
+
+
+def response_summary(response):
+    """只保留有界计数，不读取错误描述、思考正文或 Provider 配置。"""
+    try:
+        text = getattr(response, "completion_text", None)
+        tools = getattr(response, "tools_call_name", None)
+    except Exception:
+        return {"has_response": response is not None}
+    return dict(
+        has_response=response is not None,
+        response_chars=min(len(text), 10**9) if isinstance(text, str) else 0,
+        tool_calls=min(len(tools), 10**9) if isinstance(tools, (list, tuple)) else 0,
+    )
 
 
 def request_content(req):
@@ -153,20 +264,9 @@ def request_content(req):
 def record_bound_response(event, response):
     """只补充同一可信消息已有的诊断，不因响应钩子另建采集范围。"""
     try:
-        binding = getattr(event, "_bond_diagnostic_capture", None)
-        identity = (
-            str(event.get_self_id() or ""),
-            str(event.get_group_id() or ""),
-            str(event.get_sender_id() or ""),
-            str(event.get_platform_name() or ""),
-            str(getattr(getattr(event, "message_obj", None), "message_id", "") or ""),
-        )
-        if (
-            isinstance(binding, tuple)
-            and binding[0] == identity
-            and isinstance(binding[1], Capture)
-        ):
-            binding[1].content(
+        capture = bound_capture(event)
+        if capture is not None:
+            capture.content(
                 "response", {"text": getattr(response, "completion_text", None)}
             )
     except Exception:

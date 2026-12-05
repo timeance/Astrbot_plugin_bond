@@ -8,6 +8,7 @@
     const host = window.AstrBotPluginPage?.getContext?.();
     const dark = typeof host?.isDark === "boolean" ? host.isDark : document.documentElement.dataset.theme === "dark";
     document.documentElement.dataset.bondTheme = dark ? "dark" : "light";
+    document.documentElement.dataset.bondThemeManual = "false";
   </script>
   <link rel="stylesheet" href="./app.css">
   <script src="https://cdn.jsdelivr.net/npm/vue@3.4.38/dist/vue.global.js"></script>

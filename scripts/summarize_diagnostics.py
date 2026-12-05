@@ -13,7 +13,7 @@ def summarize(data):
     rows = data["rows"]
     assessments = [r for r in rows if r["kind"] == "assessment"]
     calls = [r["fields"] for r in rows if r["kind"] == "call"]
-    attempts = [c for c in calls if c.get("status") != "budget"]
+    attempts = [c for c in calls if c.get("status") not in ("budget", "skipped")]
     events = {
         (r["session"], r["namespace"], r["fields"]["event_id"])
         for r in assessments
@@ -55,7 +55,8 @@ def summarize(data):
         "provider_statuses": dict(
             Counter(c.get("status", "unknown") for c in attempts)
         ),
-        "budget_skips": len(calls) - len(attempts),
+        "budget_skips": sum(c.get("status") == "budget" for c in calls),
+        "unavailable_provider_skips": sum(c.get("status") == "skipped" for c in calls),
         "provider_tokens": (
             sum(tokens) if tokens and all(t is not None for t in tokens) else None
         ),

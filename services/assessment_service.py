@@ -8,7 +8,14 @@ import time
 from dataclasses import dataclass
 from collections import OrderedDict, deque
 
-from .diagnostic_capture import CURRENT, capture_content, interaction_capture
+from .diagnostic_capture import (
+    CURRENT,
+    Capture,
+    capture_content,
+    capture_stage,
+    interaction_capture,
+    response_summary,
+)
 
 from ..core.assessment import (
     Interaction,
@@ -110,6 +117,7 @@ class OutcomeCandidate:
     instructions: str
     revision: int
     created_at: float
+    diagnostic_capture: Capture | None = None
 
 
 class AssessmentService:
@@ -208,7 +216,7 @@ class AssessmentService:
 
     async def _review_outcome(self, candidate):
         interaction, cfg = candidate.interaction, self.config
-        token = CURRENT.set(interaction_capture(self.favor, interaction))
+        token = CURRENT.set(candidate.diagnostic_capture)
         status, reason = "abstained", "insufficient_evidence"
         try:
             state = await self.favor.temporary_state(
@@ -514,7 +522,8 @@ class AssessmentService:
         started = time.perf_counter() if self.favor.diagnostics_enabled else 0
 
         async def finish(call_id, status, tokens):
-            await self.storage.finish_assessment_call(call_id, status, tokens)
+            with capture_stage("call_save", tier=tier):
+                await self.storage.finish_assessment_call(call_id, status, tokens)
             if self.favor.diagnostics_enabled:
                 self.favor.record_diagnostic(
                     interaction.group_id,
@@ -531,8 +540,17 @@ class AssessmentService:
         try:
             provider = self.context.get_provider_by_id(provider_id)
         except Exception:
-            return None
+            provider = None
         if provider is None:
+            self.favor.record_diagnostic(
+                interaction.group_id,
+                interaction.user_id,
+                "call",
+                event_id=interaction.event_id,
+                tier=tier,
+                status="skipped",
+                reason="unavailable",
+            )
             return None
         call_id = await self._reserve_call(interaction, tier, provider_id)
         if call_id is None:
@@ -547,9 +565,12 @@ class AssessmentService:
             return None
         try:
             capture_content("evaluation", {"tier": tier, "prompt": prompt})
-            response = await asyncio.wait_for(
-                provider.text_chat(prompt=prompt), timeout
-            )
+            with capture_stage("model_call", tier=tier) as summary:
+                response = await asyncio.wait_for(
+                    provider.text_chat(prompt=prompt), timeout
+                )
+                if summary is not None:
+                    summary.update(response_summary(response))
             capture_content(
                 "evaluation",
                 {"tier": tier, "output": getattr(response, "completion_text", None)},
@@ -734,6 +755,7 @@ class AssessmentService:
                             instructions,
                             temporary["revision"],
                             time.monotonic(),
+                            CURRENT.get(),
                         )
                         if self._outcome(interaction):
                             return await self._review_outcome(candidate)

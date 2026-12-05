@@ -30,10 +30,16 @@ class DiagnosticRecorder:
     STAGES = {"chat": 1, "response": 1, "evaluation": 2, "request": 3}
     SEGMENT_BYTES, MAX_EXPORT_ROWS = 256 * 1024, 32768
     MODES = ("per_group", "global")
-    KINDS = frozenset("assessment call relation render entry content".split())
+    KINDS = frozenset("assessment call relation render entry content lifecycle".split())
     ENUMS = {
         "status": frozenset(
-            "queued started ok success accepted skipped failed rejected disabled cancelled applied unchanged invalid timeout abstained temporary busy filtered duplicate_or_cooldown committed duplicate cooldown injected budget stale bound rule_zero quota pending_outcome".split()
+            "queued started ok success accepted skipped failed rejected disabled cancelled applied unchanged invalid timeout abstained temporary busy filtered duplicate_or_cooldown committed duplicate cooldown injected budget stale bound rule_zero quota pending_outcome observed limited stage_finished".split()
+        ),
+        "stage": frozenset(
+            "main_agent platform_send injection model_call call_save relation_save impression_call title_generate title_review".split()
+        ),
+        "end_reason": frozenset(
+            ("completed", "error", "cancelled", "max_steps", "unknown")
         ),
         "reason": frozenset(
             "none unknown disabled cooldown duplicate duplicate_or_cooldown budget capacity timeout invalid error unavailable filtered no_change no_target not_directed insufficient_evidence policy storage queue_full shutdown temporary busy abstained accepted unchanged success failed enabled rendered injected empty legacy missing not_group not_allowed entry automatic manual undo reset temporary_end passive excluded_command trust_candidate outcome_missing review_unavailable outcome_verified pending_outcome".split()
@@ -57,7 +63,7 @@ class DiagnosticRecorder:
         tuple(ENUMS)
         + tuple(PATTERNS)
         + tuple(
-            "material_selection elapsed_ms tokens confidence before after delta bands_before bands_after temporary intent adjusted allowed maintenance_at maintenance_policy_at maintenance_before maintenance_after maintenance_qualified maintenance_applied maintenance_reason".split()
+            "material_selection elapsed_ms tokens confidence before after delta bands_before bands_after temporary intent adjusted allowed maintenance_at maintenance_policy_at maintenance_before maintenance_after maintenance_qualified maintenance_applied maintenance_reason has_response response_chars tool_calls".split()
         )
     )
     CODES = tuple(
@@ -230,9 +236,9 @@ class DiagnosticRecorder:
                         for item in value
                     )
                 )
-            elif key == "temporary":
+            elif key in ("temporary", "has_response"):
                 valid = type(value) is bool
-            elif key == "tokens":
+            elif key in ("tokens", "response_chars", "tool_calls"):
                 valid = type(value) is int and 0 <= value <= 10**9
             else:
                 valid = cls._number(value, 0, 1 if key == "confidence" else 10**9)

@@ -87,21 +87,23 @@ class SelfImpressionService:
         pm = getattr(self._context, "persona_manager", None)
         if pm is None:
             return "当前 Bot", ""
-        conversation_persona_id = None
-        cm = getattr(self._context, "conversation_manager", None)
-        if umo and cm is not None:
-            cid = await cm.get_curr_conversation_id(umo)
-            conv = await cm.get_conversation(umo, cid) if cid else None
-            conversation_persona_id = getattr(conv, "persona_id", None)
-        provider_settings = (self._context.get_config(umo) or {}).get(
-            "provider_settings", {}
-        ) or {}
-        persona_id, persona, _, _ = await pm.resolve_selected_persona(
-            umo=umo,
-            conversation_persona_id=conversation_persona_id,
-            platform_name=platform_name,
-            provider_settings=provider_settings,
-        )
+        resolve = pm.resolve_selected_persona
+        parameters = inspect.signature(resolve).parameters
+        kwargs = {"umo": umo, "platform_name": platform_name}
+        if "conversation_persona_id" in parameters:
+            conversation_persona_id = None
+            cm = getattr(self._context, "conversation_manager", None)
+            if umo and cm is not None:
+                cid = await cm.get_curr_conversation_id(umo)
+                conv = await cm.get_conversation(umo, cid) if cid else None
+                conversation_persona_id = getattr(conv, "persona_id", None)
+            kwargs["conversation_persona_id"] = conversation_persona_id
+        if "provider_settings" in parameters:
+            kwargs["provider_settings"] = (self._context.get_config(umo) or {}).get(
+                "provider_settings", {}
+            ) or {}
+        selected = await resolve(**kwargs)
+        persona_id, persona = selected[:2]
         if not persona:
             return "当前 Bot", ""
         return str(persona.get("name") or persona_id or "当前 Bot"), str(

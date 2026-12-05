@@ -13,6 +13,7 @@ from ..core.relation_titles import (
     parse_title_review,
     score_buckets,
 )
+from .diagnostic_capture import capture_stage
 
 GENERATE_SYSTEM = (
     "为当前 Bot 对一名群成员自由创作长期公开的关系称谓，2至12字。"
@@ -408,15 +409,16 @@ class TitleService:
                     return
                 calls += 1
                 try:
-                    result = await asyncio.wait_for(
-                        provider.text_chat(
-                            prompt=json.dumps(payload, ensure_ascii=False),
-                            system_prompt=GENERATE_SYSTEM,
-                            contexts=[],
-                            request_max_retries=1,
-                        ),
-                        config.generation_timeout_seconds,
-                    )
+                    with capture_stage("title_generate"):
+                        result = await asyncio.wait_for(
+                            provider.text_chat(
+                                prompt=json.dumps(payload, ensure_ascii=False),
+                                system_prompt=GENERATE_SYSTEM,
+                                contexts=[],
+                                request_max_retries=1,
+                            ),
+                            config.generation_timeout_seconds,
+                        )
                     title = parse_title(result.completion_text)
                 except Exception:
                     continue
@@ -426,17 +428,18 @@ class TitleService:
                     return
                 calls += 1
                 try:
-                    result = await asyncio.wait_for(
-                        provider.text_chat(
-                            prompt=json.dumps(
-                                dict(payload, title=title), ensure_ascii=False
+                    with capture_stage("title_review"):
+                        result = await asyncio.wait_for(
+                            provider.text_chat(
+                                prompt=json.dumps(
+                                    dict(payload, title=title), ensure_ascii=False
+                                ),
+                                system_prompt=REVIEW_SYSTEM,
+                                contexts=[],
+                                request_max_retries=1,
                             ),
-                            system_prompt=REVIEW_SYSTEM,
-                            contexts=[],
-                            request_max_retries=1,
-                        ),
-                        config.generation_timeout_seconds,
-                    )
+                            config.generation_timeout_seconds,
+                        )
                     if not parse_title_review(result.completion_text):
                         continue
                 except Exception:

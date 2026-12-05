@@ -3,20 +3,30 @@ const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
 createApp({
   setup() {
     const bridge = window.AstrBotPluginPage;
-    const theme = ref(document.documentElement.dataset.theme || document.documentElement.dataset.bondTheme || "light");
+    const root = document.documentElement;
+    const theme = ref(root.dataset.theme || root.dataset.bondTheme || "light");
     let manualTheme = false;
+    const applyTheme = value => {
+      theme.value = value;
+      root.dataset.bondTheme = value;
+      root.style?.setProperty("color-scheme", value);
+    };
     const applyHostTheme = (context) => {
-      if (manualTheme || typeof context?.isDark !== "boolean") return;
-      theme.value = context.isDark ? "dark" : "light";
-      document.documentElement.dataset.bondTheme = theme.value;
+      if (manualTheme) { applyTheme(theme.value); return; }
+      const value = typeof context?.isDark === "boolean"
+        ? (context.isDark ? "dark" : "light") : root.dataset.theme;
+      if (value === "dark" || value === "light") applyTheme(value);
     };
     applyHostTheme(bridge?.getContext?.());
     const unsubscribeTheme = bridge?.onContext?.(applyHostTheme);
-    onUnmounted(() => unsubscribeTheme?.());
+    const themeObserver = typeof MutationObserver === "function"
+      ? new MutationObserver(() => applyHostTheme()) : null;
+    themeObserver?.observe(root, {attributes: true, attributeFilter: ["data-theme"]});
+    onUnmounted(() => { unsubscribeTheme?.(); themeObserver?.disconnect(); });
     const toggleTheme = () => {
       manualTheme = true;
-      theme.value = theme.value === "dark" ? "light" : "dark";
-      document.documentElement.dataset.bondTheme = theme.value;
+      root.dataset.bondThemeManual = "true";
+      applyTheme(theme.value === "dark" ? "light" : "dark");
     };
     const tab = ref("users");
     const loading = ref(false);
