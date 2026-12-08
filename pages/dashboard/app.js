@@ -496,7 +496,10 @@ createApp({
     };
     const fmtIdle = (d) =>
       d == null ? "从未" : d <= 0 ? "今天" : d === 1 ? "昨天" : `${d}天前`;
-    const isRealAccount = (value) => /^[1-9][0-9]{0,31}$/.test(String(value || ""));
+    const isRealAccount = (value) => {
+      const id = String(value || "");
+      return id.length <= 128 && id === id.trim() && /^(?:[1-9][0-9]{0,31}|[A-Za-z0-9]{32}|(?:ou|oc)_[A-Za-z0-9_-]+|(?:lark|qq_official)_[0-9a-f]{32})$/.test(id);
+    };
     const setMemberNotice = (message, failed = false) => {
       memberNotice.value = message;
       memberNoticeError.value = failed;
@@ -531,7 +534,7 @@ createApp({
     const promptRequest = () => {
       const params = { kind: promptKind.value, level: promptLevel.value };
       if (promptLevel.value === "group") {
-        if (!promptGroupIsValid()) throw new Error("指定群请选择真实数字群");
+        if (!promptGroupIsValid()) throw new Error("请选择有效的平台群 ID");
         params.group_id = String(promptGroupId.value);
       }
       return params;
@@ -1535,7 +1538,7 @@ createApp({
             {{ g.group_id }}（{{ g.count }}）
           </option>
         </select>
-        <input class="xx-input" v-model="filterUser" aria-label="按 QQ 号筛选" placeholder="输入完整或部分 QQ 号" @input="tab === 'users' && resetUserPage()" @keyup.enter="changeListFilter">
+        <input class="xx-input" v-model="filterUser" aria-label="按成员 ID 筛选" placeholder="输入完整或部分成员 ID" @input="tab === 'users' && resetUserPage()" @keyup.enter="changeListFilter">
         <select v-if="tab === 'logs'" v-model="logDimension" @change="fetchLogs" aria-label="流水维度"><option value="all">全部维度</option><option v-for="item in logDimensions" :key="item.key" :value="item.key">{{ item.label }}</option></select>
         <select v-if="tab === 'logs'" v-model="logSource" @change="fetchLogs" aria-label="流水来源"><option value="">全部来源</option><option value="judge">仅自动评估</option></select>
         <select v-if="tab === 'logs'" v-model="filterLimit" @change="fetchLogs" aria-label="流水条数上限">
@@ -1570,7 +1573,7 @@ createApp({
           </colgroup>
           <thead>
             <tr>
-              <th>成员 / QQ</th><th>关系称谓</th><th v-if="!showUserImpressions">熟悉度</th><th v-if="!showUserImpressions">亲近度</th><th v-if="!showUserImpressions">信任度</th><th>状态</th><th>标签</th><th v-if="showUserImpressions">印象</th><th>操作</th>
+              <th>成员 / ID</th><th>关系称谓</th><th v-if="!showUserImpressions">熟悉度</th><th v-if="!showUserImpressions">亲近度</th><th v-if="!showUserImpressions">信任度</th><th>状态</th><th>标签</th><th v-if="showUserImpressions">印象</th><th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -1581,7 +1584,7 @@ createApp({
               <td class="xx-overview-member-cell" :title="(u.nickname || '昵称未知') + '（' + u.user_id + '）'">
                 <div class="xx-user-cell">
                   <span class="xx-user-nick" :class="{ 'is-unknown': !u.nickname }">{{ u.nickname || "昵称未知" }}</span>
-                  <span class="xx-user-id xx-mono">QQ {{ u.user_id }}</span>
+                  <span class="xx-user-id xx-mono">成员 ID {{ u.user_id }}</span>
                 </div>
               </td>
               <td class="xx-overview-relation-cell"><span class="xx-title-badge">{{ u.relation_title || "-" }}</span></td>
@@ -1646,7 +1649,7 @@ createApp({
         <table class="xx-table">
           <thead>
             <tr>
-              <th>时间</th><th>群</th><th>QQ</th><th>关系变化</th><th>亲近度前后</th><th>原因</th><th>来源</th><th>操作</th>
+              <th>时间</th><th>群</th><th>成员 ID</th><th>关系变化</th><th>亲近度前后</th><th>原因</th><th>来源</th><th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -1933,7 +1936,7 @@ createApp({
             <div class="xx-log-meta-lines xx-mono">
               <span>时间：{{ fmtTime(selectedLog.ts) }}</span>
               <span>群：{{ logGroupLabel(selectedLog) }}</span>
-              <span>QQ：{{ isPassiveGroup(selectedLog) ? '共 ' + selectedLog.members.length + ' 人，见下方列表' : selectedLog.user_id }}</span>
+              <span>成员 ID {{ isPassiveGroup(selectedLog) ? '共 ' + selectedLog.members.length + ' 人，见下方列表' : selectedLog.user_id }}</span>
               <span v-if="!isPassiveGroup(selectedLog)">记录：#{{ selectedLog.id }}</span>
               <template v-if="isPassiveLog(selectedLog)">
                 <span v-if="!isPassiveGroup(selectedLog)" class="xx-log-delta-familiarity">熟悉度 {{ fmtKnownDelta(passiveLogDelta(selectedLog)) }}</span>
@@ -1947,7 +1950,7 @@ createApp({
           </div>
           <p v-if="errorMsg" class="xx-status xx-status-error" role="alert">{{ errorMsg }}</p>
           <section v-if="isPassiveGroup(selectedLog)" class="xx-modal-section">
-            <h4>QQ（{{ selectedLog.members.length }} 人）</h4>
+            <h4>成员（{{ selectedLog.members.length }} 人）</h4>
             <ul class="xx-passive-members">
               <li v-for="member in selectedLog.members" :key="member.id">
                 <div class="xx-passive-member-line">
@@ -1957,7 +1960,7 @@ createApp({
                 <div class="xx-actions">
                   <button type="button" class="xx-btn xx-btn-mini" @click="showLogMember(member)">记录详情</button>
                   <span v-if="member.reversed" class="xx-tag xx-muted">已撤销</span>
-                  <button v-else type="button" class="xx-btn xx-btn-undo" @click="openUndo(member)" :disabled="loading" :aria-label="'撤销 QQ ' + member.user_id + ' 的记录 #' + member.id">撤销</button>
+                  <button v-else type="button" class="xx-btn xx-btn-undo" @click="openUndo(member)" :disabled="loading" :aria-label="'撤销 成员 ID ' + member.user_id + ' 的记录 #' + member.id">撤销</button>
                 </div>
               </li>
             </ul>
@@ -1991,7 +1994,7 @@ createApp({
           <div class="xx-modal-meta">
             <div class="xx-member-identity">
               <span class="xx-member-identity-name">{{ memberDetail.nickname || "昵称未知" }}</span>
-              <span class="xx-member-identity-sub xx-mono">QQ {{ memberDetail.user_id }} · 群 {{ memberDetail.group_id || "全局共享" }}</span>
+              <span class="xx-member-identity-sub xx-mono">成员 ID {{ memberDetail.user_id }} · 群 {{ memberDetail.group_id || "全局共享" }}</span>
             </div>
             <div class="xx-member-meta-actions">
               <span class="xx-member-last-interaction">最近互动：{{ fmtIdle(memberDetail.idle_days) }}</span>
@@ -2068,7 +2071,7 @@ createApp({
               <section v-if="materialPreview.content?.events.length" class="xx-modal-section">
                 <h4>近期经历（{{ materialPreview.content.events.length }}）</h4>
                 <div v-for="(entry,i) in materialPreview.content.events" :key="i">
-                  <p class="xx-help">{{ entry.assessment_kind }} · QQ {{ entry.subject || '未知' }} · {{ fmtTime(entry.occurred_at) }}</p>
+                  <p class="xx-help">{{ entry.assessment_kind }} · 成员 ID {{ entry.subject || '未知' }} · {{ fmtTime(entry.occurred_at) }}</p>
                   <p class="xx-modal-text">{{ entry.assessment || '未记录摘要' }}</p>
                   <p class="xx-help">{{ entry.certainty }}</p>
                 </div>
@@ -2109,7 +2112,7 @@ createApp({
             <button type="button" class="xx-modal-close" aria-label="关闭撤销确认" @click="closeUndo">×</button>
           </header>
           <section class="xx-modal-section">
-            <p v-if="isPassiveLog(undoPreview.log)" class="xx-modal-text">撤销 QQ {{ undoPreview.log.user_id }} 的熟悉度变动 {{ fmtKnownDelta(passiveLogDelta(undoPreview.log)) }}。</p>
+            <p v-if="isPassiveLog(undoPreview.log)" class="xx-modal-text">撤销 成员 ID {{ undoPreview.log.user_id }} 的熟悉度变动 {{ fmtKnownDelta(passiveLogDelta(undoPreview.log)) }}。</p>
             <p v-else class="xx-modal-text">
               撤销后 亲近度：<b class="xx-up" style="font-size:17px">{{ fmtNum(undoPreview.after) }}</b>
               <span class="xx-muted-text">（当前 {{ fmtNum(undoPreview.current) }}，本次 {{ fmtDelta(undoPreview.delta) }}）</span>

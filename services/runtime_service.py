@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 
-from ..core.scope import account_id, group_key, is_account_id, scope_mode
+from ..core.scope import account_id, event_bot_id, group_key, is_account_id, scope_mode
 from ..core.settings import SettingsRevisionError
 
 
@@ -130,7 +130,7 @@ class RuntimeService:
 
     def observe_bot(self, event):
         """仅信任宿主事件的真实账号，私聊也可登记；不为发现账号创建数据库。"""
-        self._observed_bot_ids.add(account_id(str(event.get_self_id() or "")))
+        self._observed_bot_ids.add(account_id(event_bot_id(event)))
 
     def group_enabled(self, group_id):
         group_id = account_id(group_id)
@@ -151,7 +151,7 @@ class RuntimeService:
             return None
         # 调用时捕获模式，之后后台任务只持该 bundle，不再读取可变配置。
         account_id(str(event.get_sender_id() or ""))
-        return await self.select(str(event.get_self_id() or ""))
+        return await self.select(event_bot_id(event))
 
     async def switch_mode(self, bot_id: str, mode: str) -> None:
         bot_id, mode = account_id(bot_id), scope_mode(mode)

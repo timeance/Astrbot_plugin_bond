@@ -622,7 +622,9 @@ async def check(plugin_dir: Path, runtime_dir: Path) -> None:
             plugin._ranking_avatars, "load", new=AsyncMock(return_value=[None])
         ) as fetched:
             # 渲染确实生成本地PNG；头像为合成占位，不连接真实平台。
-            replies = [item async for item in plugin._cmd_rank(FakeEvent())]
+            ranking_event = FakeEvent()
+            ranking_event.platform = "aiocqhttp"
+            replies = [item async for item in plugin._cmd_rank(ranking_event)]
             assert len(replies) == 1
             fetched.assert_awaited_once()
             assert any(
@@ -1102,7 +1104,9 @@ async def check(plugin_dir: Path, runtime_dir: Path) -> None:
             ("000", 0, 400),
             ("１２", 1, 400),
             ("%", 1, 400),
-            ("1" * 33, 1, 400),
+            ("ou_synthetic_user", 1, 200),
+            ("1" * 33, 1, 200),
+            ("1" * 129, 1, 400),
         ):
             status, body = await call(
                 page.handle_logs,

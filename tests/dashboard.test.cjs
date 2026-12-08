@@ -103,6 +103,23 @@ test('snapshot handlers are called explicitly from the template',()=>{
  assert.doesNotMatch(source,/@(?:click|change)="(?:loadPrompts|loadEvaluation)"/);
 });
 
+for(const group of ['oc_synthetic_group','A'.repeat(32)]) test(`platform group ${group} can load its prompt`,async()=>{
+ const {ui,pendingGets}=harness();
+ ui.promptLevel.value='group';ui.promptGroupId.value=group;
+ const loaded=ui.loadPrompts();
+ assert.equal(pendingGets.length,1);
+ assert.equal(pendingGets[0].params.group_id,group);
+ pendingGets[0].resolve({success:true,settings:{},resolved:''});
+ await loaded;
+});
+
+test('platform group with a trailing newline is rejected',async()=>{
+ const {ui,pendingGets}=harness();
+ ui.promptLevel.value='group';ui.promptGroupId.value='oc_synthetic_group\n';
+ await ui.loadPrompts();
+ assert.equal(pendingGets.length,0);
+});
+
 for(const operation of ['switch','restore']) test(`log tab reloads after ${operation}`,async()=>{
  const {ui,pending,reads}=harness();ui.tab.value='logs';
  if(operation==='switch'){ui.selectedBot.value='20002';await ui.selectBot();}

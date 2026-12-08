@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from ..core.scope import event_bot_id
 
 CURRENT = ContextVar("bond_diagnostic_trace", default=None)
 
@@ -151,7 +152,7 @@ def capture_stage(stage, **fields):
 
 def _event_identity(event):
     return (
-        str(event.get_self_id() or ""),
+        event_bot_id(event),
         str(event.get_group_id() or ""),
         str(event.get_sender_id() or ""),
         str(event.get_platform_name() or ""),

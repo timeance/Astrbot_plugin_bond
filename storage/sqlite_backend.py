@@ -2393,8 +2393,8 @@ class SQLiteBackend(StorageBackend):
             args.append(group_id)
         if user_id:
             if fuzzy:
-                where.append("user_id LIKE ?")
-                args.append(f"%{user_id}%")
+                where.append("instr(user_id, ?) > 0")
+                args.append(user_id)
             else:
                 where.append("user_id = ?")
                 args.append(user_id)

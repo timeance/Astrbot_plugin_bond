@@ -33,7 +33,7 @@ def test_reset_handler_scope_and_target(commands, mode, target):
     if target == " 80001 ":
         service.reset.assert_awaited_once_with("70001", "80001")
         space = "此 Bot 的全局空间" if mode == "global" else "本群"
-        assert result == f"已重置 QQ 80001 在{space}的好感度。"
+        assert result == f"已重置 成员 ID 80001 在{space}的好感度。"
     elif target == "全群" and mode == "per_group":
         service.reset.assert_awaited_once_with("70001", None)
         assert result == "已重置本群全部好感度数据。"
