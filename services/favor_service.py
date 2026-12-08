@@ -994,7 +994,7 @@ class FavorService:
             raise ValueError("页码须为正整数")
         if type(page_size) is not int or page_size not in (30, 50, 100, 200):
             raise ValueError("每页条数须为 30、50、100 或 200")
-        if not isinstance(search, str) or len(search) > 32:
+        if not isinstance(search, str) or len(search) > 128:
             raise ValueError("成员搜索无效")
         if type(include_zero) is not bool:
             raise ValueError("展开选项无效")

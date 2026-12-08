@@ -156,7 +156,7 @@
     "type": "list",
     "description": "启用 Bond 的群",
     "default": [],
-    "hint": "留空启用所有群。每项一个群号，对所有 Bot 生效。停用群保留已有记录。",
+    "hint": "留空启用所有群。每项一个平台群 ID，对所有 Bot 生效。停用群保留已有记录。",
     "invisible": false
   },
   "default_scope_mode": {
@@ -172,10 +172,10 @@
   },
   "master_ids": {
     "type": "string",
-    "description": "主人 QQ",
+    "description": "主人 ID",
     "default": "",
     "invisible": false,
-    "hint": "多个 QQ 用英文逗号分隔。用于主人标记和查榜权限，仍照常评估。"
+    "hint": "多个平台用户 ID 用英文逗号分隔。用于主人标记和查榜权限，仍照常评估。"
   },
   "passive_familiarity": {
     "type": "bool",
@@ -341,13 +341,13 @@
           "master"
         ],
         "description": "排行查询权限",
-        "hint": "仅主人按主人 QQ 名单核验，名单为空则无人可查。群内其他成员仍能看到已发出的榜单。"
+        "hint": "仅主人按主人 ID 名单核验，名单为空则无人可查。群内其他成员仍能看到已发出的榜单。"
       },
       "ranking_image": {
         "type": "bool",
         "default": true,
         "description": "图片排行",
-        "hint": "展示昵称、QQ 头像和关系。生成失败时改用文字。"
+        "hint": "展示昵称和关系，OneBot 平台可加载 QQ 头像。生成失败时改用文字。"
       },
       "ranking_limit": {
         "type": "int",

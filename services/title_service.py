@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from ..core.scope import event_bot_id
 
 from ..core.relation_titles import (
     TITLE_VERSION,
@@ -104,7 +105,7 @@ class TitleService:
         if (
             not self._mode_ready
             or event is None
-            or str(event.get_self_id()) != self.storage.bot_id
+            or event_bot_id(event) != self.storage.bot_id
             or str(event.get_group_id()) != str(group_id)
         ):
             return None

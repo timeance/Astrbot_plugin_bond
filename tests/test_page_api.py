@@ -74,9 +74,9 @@ def test_users_defaults_and_page_metadata(page_module, monkeypatch):
         {"page_size": 50.0},
         {"include_zero": "yes"},
         {"include_zero": 1},
-        {"search": "abc"},
+        {"search": "../abc"},
         {"search": "１"},
-        {"search": "1" * 33},
+        {"search": "1" * 129},
     ],
 )
 def test_users_invalid_arguments(page_module, monkeypatch, params):
@@ -106,6 +106,14 @@ def test_users_expansion_search_and_scope_forwarded(page_module, monkeypatch):
     favor.standings_page.assert_awaited_once_with(
         "123", page=1, page_size=200, search="008", include_zero=True
     )
+
+
+@pytest.mark.parametrize("search", ["ou_member", "B" * 32])
+def test_users_accept_platform_id_search(page_module, monkeypatch, search):
+    favor = SimpleNamespace(standings_page=AsyncMock(return_value={"users": []}))
+    page, _ = make_api(page_module, monkeypatch, {"search": search}, favor)
+    assert asyncio.run(page.handle_users())[1] == 200
+    assert favor.standings_page.await_args.kwargs["search"] == search
 
 
 def test_users_require_host_authentication(page_module, monkeypatch):

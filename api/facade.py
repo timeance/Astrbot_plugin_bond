@@ -1,7 +1,7 @@
 """Bond 进程内接口：只读关系查询及可选的群聊防护通知。"""
 
 from __future__ import annotations
-from ..core.scope import account_id, scope_mode
+from ..core.scope import account_id, event_bot_id, scope_mode
 
 
 class BondFacade:
@@ -32,11 +32,11 @@ class BondFacade:
         plugins = event.plugins_name
         if plugins is not None and "astrbot_plugin_bond" not in plugins:
             return "disabled"
-        if event.get_platform_name() != "aiocqhttp":
+        if event.get_platform_name() not in {"aiocqhttp", "lark", "qq_official"}:
             return "ignored"
         try:
             bot, group, user = (
-                account_id(event.get_self_id()),
+                event_bot_id(event),
                 account_id(event.get_group_id()),
                 account_id(event.get_sender_id()),
             )

@@ -5,6 +5,7 @@ from __future__ import annotations
 from astrbot.api import logger
 from dataclasses import asdict
 import time
+import re
 from uuid import uuid4
 
 from ..core.scope import GLOBAL_GROUP, account_id, scope_mode as validate_scope_mode
@@ -300,9 +301,7 @@ class PageApi:
             if fuzzy and user_id is not None:
                 if not (
                     isinstance(user_id, str)
-                    and user_id.isascii()
-                    and user_id.isdigit()
-                    and len(user_id) <= 32
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", user_id)
                 ):
                     raise _PageRequestError
             else:
@@ -372,9 +371,11 @@ class PageApi:
             if (
                 page_size not in (30, 50, 100, 200)
                 or not isinstance(search, str)
-                or len(search) > 32
-                or (search.strip() and not search.strip().isascii())
-                or (search.strip() and not search.strip().isdigit())
+                or len(search) > 128
+                or (
+                    search.strip()
+                    and not re.fullmatch(r"[A-Za-z0-9_-]+", search.strip())
+                )
             ):
                 raise _PageRequestError
             if type(include_zero) is bool:

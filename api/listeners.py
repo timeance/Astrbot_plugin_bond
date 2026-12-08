@@ -17,6 +17,7 @@ from astrbot.api.provider import ProviderRequest
 
 from ..core.assessment import Interaction, is_control_command, locally_relevant
 from ..core.taskregistry import TaskRegistry
+from ..core.scope import event_bot_id
 from ..services.diagnostic_capture import (
     CURRENT,
     begin_bound_stage,
@@ -108,7 +109,7 @@ class RelationSnapshot:
 def _message_identity(event):
     """仅以平台身份与消息编号绑定；缺编号时限于当前事件实例。"""
     return (
-        str(event.get_self_id() or ""),
+        event_bot_id(event),
         str(event.get_group_id() or ""),
         str(event.get_sender_id() or ""),
         str(event.get_platform_name() or ""),
@@ -197,7 +198,10 @@ def _chain_flags(event: AstrMessageEvent) -> tuple[bool, bool]:
     from ..core.scope import is_account_id
 
     self_id = str(event.get_self_id() or "")
-    if not is_account_id(self_id):
+    if not is_account_id(self_id) and not (
+        getattr(event, "get_platform_name", lambda: "")() == "qq_official"
+        and self_id in {"qq_official", "unknown_selfid"}
+    ):
         return False, False
     chain = getattr(getattr(event, "message_obj", None), "message", None) or []
     ats = [c for c in chain if isinstance(c, At)]
@@ -230,7 +234,7 @@ def _reply_metadata(event):
         text = getattr(reply, "text", "")
     return dict(
         reply_message_id=str(reply.id),
-        reply_sender_id=str(reply.sender_id),
+        reply_sender_id=event_bot_id(event),
         reply_text=text[:2000] if isinstance(text, str) else "",
     )
 
@@ -238,27 +242,35 @@ def _reply_metadata(event):
 async def submit_group_candidate(runtime, event):
     # Platform notices can have adapter-generated IDs; only ordinary messages qualify.
     raw = getattr(event.message_obj, "raw_message", None)
-    read = getattr(raw, "get", None)
-    if (
-        not callable(read)
-        or read("post_type") != "message"
-        or read("message_type") != "group"
-    ):
-        return "invalid"
     bot, group, member, platform, message_id = _message_identity(event)
-    if (
-        message_id in ("", "0")
-        or len(message_id) > 200
-        or any(
-            str(read(k)) != v
-            for k, v in (
-                ("self_id", bot),
-                ("group_id", group),
-                ("user_id", member),
-                ("message_id", message_id),
-            )
+    if platform == "aiocqhttp":
+        read = getattr(raw, "get", None)
+        if (
+            not callable(read)
+            or read("post_type") != "message"
+            or read("message_type") != "group"
+        ):
+            return "invalid"
+        source = (
+            str(read(k)) for k in ("self_id", "group_id", "user_id", "message_id")
         )
-    ):
+        expected = (bot, group, member, message_id)
+    elif platform == "lark":
+        if getattr(raw, "chat_type", None) != "group":
+            return "invalid"
+        source = (str(getattr(raw, k, "")) for k in ("chat_id", "message_id"))
+        expected = (group, message_id)
+    elif platform == "qq_official":
+        author = getattr(raw, "author", None)
+        source = (
+            str(getattr(raw, "group_openid", "")),
+            str(getattr(author, "member_openid", "")),
+            str(getattr(raw, "id", "")),
+        )
+        expected = (group, member, message_id)
+    else:
+        return "invalid"
+    if message_id in ("", "0") or len(message_id) > 200 or tuple(source) != expected:
         return "invalid"
     text = event.message_str
     if (
@@ -407,7 +419,7 @@ async def on_group_message(
     passive_activity = getattr(deps, "passive_activity", None)
     if (
         passive_activity is not None
-        and str(event.get_self_id() or "") == deps.bot_id == passive_activity.bot_id
+        and event_bot_id(event) == deps.bot_id == passive_activity.bot_id
     ):
         try:
             passive_batch = passive_activity.observe(
@@ -429,7 +441,7 @@ async def on_group_message(
     event = AssessmentEvent(
         str(group_id),
         str(user_id),
-        str(event.get_self_id()),
+        event_bot_id(event),
         str(getattr(event, "unified_msg_origin", "") or ""),
         str(event.get_platform_name() or ""),
         str(getattr(event.message_obj, "message_id", "") or ""),
